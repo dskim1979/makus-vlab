@@ -577,6 +577,24 @@ def test_a_certificate_armed_a_moment_ago_is_used_again(sso, monkeypatch):
         assert prepares() == before + 1 and len(logon_ca.issued(desktop_id=desk['id'])) == 2
 
 
+def test_picking_the_desktop_again_keeps_the_sign_in_armed_a_moment_ago(sso):
+    """The client arms on every pick: picking the same desktop again while its sign-in is still armed
+    answers at once - a new arm would replace it, and a connect right behind would wait and sign again."""
+    _sso_on(sso)
+    g, desk = sso['g'], sso['desk']
+    alice = sso['api'].as_user(dict(sso['seed'].db.get_user('alice'), username='alice'))
+    url = f"/api/vlab/me/desktops/{desk['id']}/logon-sso"
+    assert alice.post(url).status_code == 200
+    orig = g._answer
+    g._answer = lambda cmd, stdin: ({'exitcode': 0, 'out-data': "version=1.3.4\ncp=registered\nlsa_ppl=off\nstate=armed\n"}
+                                    if cmd[-1] == 'status' else orig(cmd, stdin))
+    prepares = lambda: sum(1 for d in g.execs() if d['command'][-1] == 'prepare')
+    before = prepares()
+    r = alice.post(url)
+    assert r.status_code == 200 and r.get_json()['reused'] is True and r.get_json()['upn'] == 'alice@moavi.lan'
+    assert prepares() == before and len(logon_ca.issued(desktop_id=desk['id'])) == 1
+
+
 def test_the_connect_waits_for_an_arm_on_its_way_and_uses_it(sso):
     """The client arms ahead and connects 0.1 s later: the connect waits for that arm and uses it
     (no second prepare, no two arms overwriting each other in the VM)."""
