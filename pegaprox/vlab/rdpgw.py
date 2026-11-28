@@ -101,6 +101,6 @@ def rdp_file_text(cfg, token, address, port, username, redirect_lines=(), networ
     lines = [f'full address:s:{address}:{int(port)}', f'username:s:{username}', *ask,
              f"gatewayhostname:s:{cfg['host']}", 'gatewayusagemethod:i:1', 'gatewayprofileusagemethod:i:1',
              'gatewaycredentialssource:i:5', 'gatewaybrokeringtype:i:0', f'gatewayaccesstoken:s:{token}',
-             'screen mode id:i:2', 'use multimon:i:1', *redirect_lines, 'audiomode:i:0', 'authentication level:i:0',
+             'screen mode id:i:2', 'use multimon:i:1', *redirect_lines, 'audiomode:i:0', 'authentication level:i:2',
              *network_lines]
     return '\r\n'.join(lines) + '\r\n'

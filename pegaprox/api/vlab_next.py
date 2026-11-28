@@ -2339,6 +2339,36 @@ def rdp_device_policy(desk, mgr, node, pol, wait=8):
     return code
 
 
+# The desktop's own RDP certificate (self-signed by Windows): its SHA-1, so MOAVI Desk can remember it
+# before the connect the way "don't ask me again" does - the warning about the remote computer's
+# identity no longer stops the first connect, and a different certificate still warns.
+_rdp_cert = _Done('rdp_cert')     # desktop id -> (vmid, sha1 hex, when read)
+RDP_CERT_KEEP = 12 * 3600         # read again after this: Windows renews the certificate now and then
+_RDP_CERT_PS = ("$s = Get-CimInstance -Namespace root/cimv2/TerminalServices -ClassName Win32_TSGeneralSetting "
+                "-Filter \"TerminalName='RDP-tcp'\"; 'rdp_cert=' + $s.SSLCertificateSHA1Hash")
+
+
+def rdp_cert_sha1(desk, mgr, node, wait=8):
+    """The SHA-1 (40 hex) of the certificate the desktop's RDP listener shows, or ''. Never raises."""
+    import re as _re
+    import time as _time
+    had = _rdp_cert.get(desk['id'])
+    if had and had[0] == desk['vmid'] and _time.time() - float(had[2]) < RDP_CERT_KEEP:
+        return had[1]
+    try:
+        code, out, _err, e = _agent_run(mgr, node, desk['vmid'], ['powershell.exe', '-NoProfile', '-NonInteractive',
+                                        '-ExecutionPolicy', 'Bypass', '-Command', _RDP_CERT_PS], wait=wait)
+    except Exception as ex:
+        code, out, e = None, '', str(ex)[:200]
+    m = _re.search(r'rdp_cert=([0-9A-Fa-f]{40})', out or '')
+    if code != 0 or not m:
+        logging.info(f"[VLAB] RDP certificate of {desk.get('name')} not read: {e or (out or '').strip()[:120]}")
+        return ''
+    sha1 = m.group(1).upper()
+    _rdp_cert[desk['id']] = (desk['vmid'], sha1, _time.time())
+    return sha1
+
+
 def rdp_listening(ip, port=3389, timeout=1.5):
     """Does the desktop answer on its RDP port (a Linux desktop with xrdp / gnome-remote-desktop)?"""
     try:
@@ -2394,6 +2424,7 @@ def desktop_rdp_answer(desk, mgr, node, vmid, username, protocol, pool):
                                'code': 'NO_RDP'}), 409)
     portal_user = username
     sso_rdp = False
+    rdp_cert = None
     # a desktop joined to the bundled directory: the sign-in is the directory's (MOAVI\alice)
     username = directory.desktop_login(desk['id'], username)
     if protocol == 'rdp' and os_kind == 'windows':
@@ -2407,6 +2438,9 @@ def desktop_rdp_answer(desk, mgr, node, vmid, username, protocol, pool):
         # the guest agent steps run side by side: each is a few guest round trips (seconds on a busy
         # desktop), one after the other they added up before the client got its .rdp
         steps = {'devices': lambda: rdp_device_policy(desk, mgr, node, pol)}
+        if devices or not warpgate_serves_rdp(protocol):
+            # the .rdp goes to the desktop itself (RD Gateway or direct): MOAVI Desk remembers its certificate
+            steps['cert'] = lambda: rdp_cert_sha1(desk, mgr, node)
         if warpgate_serves_rdp(protocol) and not devices:
             # Warpgate opens RDP with the desktop's own NLA service account (made once per desktop).
             # Not on the devices route: the RD Gateway goes to the desktop itself, Warpgate is not on the way
@@ -2419,6 +2453,8 @@ def desktop_rdp_answer(desk, mgr, node, vmid, username, protocol, pool):
             steps['arm'] = lambda: arm_for_connect(desk, mgr, node, portal_user, pool)
         done = _side_by_side(steps)
         sso_rdp = bool(done.get('nla'))
+        if done.get('cert'):
+            rdp_cert = {'host': ip, 'port': port, 'sha1': done['cert']}
     if protocol == 'rdp' and pol['rdp_route'] == 'devices':
         # the pool's devices route: the .rdp through the bundled RD Gateway (rdpgw) with a token for
         # this desktop only; drives, printers and USB as the policy says (pegaprox/api/vlab_warpgate.py)
@@ -2427,6 +2463,8 @@ def desktop_rdp_answer(desk, mgr, node, vmid, username, protocol, pool):
         if err:
             return None, err
         if answer:
+            if rdp_cert:
+                answer['rdp_cert'] = rdp_cert
             return answer, None
     if protocol == 'rdp':
         # "RDP through Warpgate" on: an .rdp aimed at Warpgate with a single-use ticket
@@ -2438,7 +2476,10 @@ def desktop_rdp_answer(desk, mgr, node, vmid, username, protocol, pool):
             return None, err
         if answer:
             return answer, None
-        return {'type': 'rdp', 'rdp': rdp_file({'address': ip, 'port': port}, username, pol), 'filename': f"{desk['name']}.rdp"}, None
+        out = {'type': 'rdp', 'rdp': rdp_file({'address': ip, 'port': port}, username, pol), 'filename': f"{desk['name']}.rdp"}
+        if rdp_cert:
+            out['rdp_cert'] = rdp_cert
+        return out, None
     return None, _bad('protocol must be rdp')
 
 
