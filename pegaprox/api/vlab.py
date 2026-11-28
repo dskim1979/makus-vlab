@@ -1028,7 +1028,7 @@ def cluster_nodes(cluster_id):
             'guests': guests.get(name, 0), 'running': running.get(name, 0), 'desktops': desks.get(name, 0),
             'ip': ips.get(name, ''), 'vcpus_given': vcpus.get(name, 0), 'mem_given': vmem.get(name, 0),
             'vcpus_running': rcpus.get(name, 0), 'mem_running': rmem.get(name, 0),
-            'cores': int(_num(info.get('cores')) * (_num(info.get('sockets')) or 1)),   # physical cores (cpus counts threads)
+            'cores': int(min(_num(info.get('cores')), _num(info.get('cpus')) or _num(info.get('cores')))),   # physical cores, all sockets (PVE 9: 2x12 HT -> cores 24, cpus 48)
         })
     return jsonify({'nodes': out, 'connected': bool(getattr(mgr, 'is_connected', False))})
 

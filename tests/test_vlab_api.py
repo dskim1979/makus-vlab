@@ -210,7 +210,7 @@ def test_guests_show_which_are_desktops_already(env):
 NODES = {
     'pve1': {'status': 'online', 'offline': False, 'cpu_percent': 12.5, 'mem_used': 8 * 1024 ** 3,
              'mem_total': 64 * 1024 ** 3, 'mem_percent': 12.5, 'disk_used': 10, 'disk_total': 100, 'uptime': 3600,
-             'loadavg': ['0.50', '0.40', '0.30'], 'cpuinfo': {'cpus': 32, 'cores': 8, 'sockets': 2, 'model': 'AMD EPYC 9124'},
+             'loadavg': ['0.50', '0.40', '0.30'], 'cpuinfo': {'cpus': 32, 'cores': 16, 'sockets': 2, 'model': 'AMD EPYC 9124'},
              'pveversion': 'pve-manager/8.2.4', 'maintenance_mode': False},
     'pve2': {'status': 'offline', 'offline': True, 'cpu_percent': 0, 'mem_used': 0, 'mem_total': 0},
 }
