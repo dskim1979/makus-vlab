@@ -451,7 +451,13 @@ def my_desktop_logon(desktop_id):
     desk, mgr, node, err = _running_windows(desktop_id)
     if err:
         return err
-    ok, code, info = arm(desk, mgr, node, username, _portal_session(), get_client_ip())
+    # picked again (the client asks on every pick): the sign-in armed a moment ago is still there - a new
+    # one would only replace it, and a connect right behind would wait for that and sign again
+    with _arm_lock(desk['id']):
+        if _still_armed(desk, mgr, node, username):
+            r = logon_ca.issued(1, desktop_id=desk['id'])[0]
+            return jsonify({'armed': True, 'reused': True, 'serial': r.get('serial'), 'not_after': r.get('not_after'), 'upn': r.get('upn')})
+        ok, code, info = _arm(desk, mgr, node, username, _portal_session(), get_client_ip())
     if not ok:
         logging.warning(f"[VLAB] desktop sign-in on {desk.get('name')} for {username} not armed ahead: {code} {str(info)[:200]}")
         return jsonify({'error': '자동 로그인을 준비하지 못했습니다. 로그온 화면에서 로그인하세요.', 'code': code}), 409
