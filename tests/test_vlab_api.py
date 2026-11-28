@@ -908,6 +908,23 @@ def test_a_finished_clone_turns_ready(cloning):
     assert store.list_desktops(pool['id'])[0]['state'] == 'ready'      # remembered, not re-derived each time
 
 
+def test_clone_sizes_the_desktops_once_the_copy_is_done(cloning):
+    _, admin, mgr, pool = cloning
+    bad = admin.post(f"/api/vlab/admin/pools/{pool['id']}/clone", json={'template_vmid': 900, 'count': 1, 'name_prefix': 'x', 'memory_mb': 100})
+    assert bad.status_code == 400
+    r = admin.post(f"/api/vlab/admin/pools/{pool['id']}/clone",
+                   json={'template_vmid': 900, 'count': 1, 'name_prefix': 'lab-c', 'cores': 6, 'memory_mb': 12288})
+    vmid = r.get_json()['created'][0]['vmid']
+    assert store.get_pool(pool['id'])['settings']['clone_spec'][str(vmid)] == {'cores': 6, 'memory': 12288}
+    mgr.update_vm_config.reset_mock()
+    mgr.update_vm_config.return_value = {'success': True}
+    mgr.get_vm_resources.return_value = RES + [TPL, {'vmid': vmid, 'node': 'pve1', 'name': 'lab-c-01', 'type': 'qemu', 'status': 'stopped'}]
+    admin.get(f"/api/vlab/admin/pools/{pool['id']}/desktops")
+    sized = [c for c in mgr.update_vm_config.call_args_list if c.args[1] == vmid and 'cores' in c.args[3]]
+    assert [c.args[3] for c in sized] == [{'cores': 6, 'sockets': 1, 'memory': 12288}]
+    assert str(vmid) not in store.get_pool(pool['id'])['settings']['clone_spec']      # written once
+
+
 def test_clone_skips_ids_in_use_and_numbers_after_existing_names(cloning):
     _, admin, mgr, pool = cloning
     admin.post(f"/api/vlab/admin/pools/{pool['id']}/clone", json={'template_vmid': 900, 'count': 2, 'name_prefix': 'lab-b'})

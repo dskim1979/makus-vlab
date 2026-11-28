@@ -51358,8 +51358,8 @@
             "description": "Insufficient permissions"
           }
         },
-        "summary": "Create desktops from a template: {template_vmid, count, name_prefix, full?, start_vmid?}.",
-        "description": "Linked clones by default (QEMU only; the template's storage must allow them). The clones\nare sent one after another; each becomes a 'provisioning' desktop that turns 'ready' once\nthe guest shows up unlocked. A failure stops the run and is reported with what was made.",
+        "summary": "Create desktops from a template: {template_vmid, count, name_prefix, full?, start_vmid?, cores?, memory_mb?}.",
+        "description": "cores / memory_mb size each clone differently from the template; they are written when the clone is done.\n\nLinked clones by default (QEMU only; the template's storage must allow them). The clones\nare sent one after another; each becomes a 'provisioning' desktop that turns 'ready' once\nthe guest shows up unlocked. A failure stops the run and is reported with what was made.",
         "parameters": [
           {
             "name": "pool_id",
