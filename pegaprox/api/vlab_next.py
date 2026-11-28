@@ -2389,10 +2389,6 @@ def desktop_rdp_answer(desk, mgr, node, vmid, username, protocol, pool):
     if os_kind == 'windows':
         if pol['rdp_tune']:
             rdp_prepare(desk, mgr, node, ip=ip)
-        # Warpgate RDP (file or browser): the desktop's own NLA service account first
-        from pegaprox.api.vlab_warpgate import prepare_windows_nla, warpgate_serves_rdp
-        if warpgate_serves_rdp(protocol):
-            prepare_windows_nla(desk, mgr, node)
     elif os_kind == 'linux' and not rdp_listening(ip, port):
         return None, (jsonify({'error': 'This Linux desktop has no RDP server (xrdp) - open it with SPICE or VNC',
                                'code': 'NO_RDP'}), 409)
@@ -2411,6 +2407,11 @@ def desktop_rdp_answer(desk, mgr, node, vmid, username, protocol, pool):
         # the guest agent steps run side by side: each is a few guest round trips (seconds on a busy
         # desktop), one after the other they added up before the client got its .rdp
         steps = {'devices': lambda: rdp_device_policy(desk, mgr, node, pol)}
+        if warpgate_serves_rdp(protocol) and not devices:
+            # Warpgate opens RDP with the desktop's own NLA service account (made once per desktop).
+            # Not on the devices route: the RD Gateway goes to the desktop itself, Warpgate is not on the way
+            from pegaprox.api.vlab_warpgate import prepare_windows_nla
+            steps['wgnla'] = lambda: prepare_windows_nla(desk, mgr, node)
         if devices and sso_on(pool):
             steps['nla'] = lambda: rdp_nla_off(desk, mgr, node)
             steps['arm'] = lambda: arm_for_connect(desk, mgr, node, portal_user, pool)

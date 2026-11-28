@@ -337,7 +337,7 @@ def rdp_file_text(cfg, secret, redirect_lines=(), network_lines=()):
       the user reconnects from the client/portal, which issues a new ticket."""
     host = _host_of(cfg['base_url'])
     lines = [f"full address:s:{host}:{int(cfg['rdp_port'])}", f'username:s:{ticket_login(secret)}',
-             'prompt for credentials:i:0', 'enablecredsspsupport:i:0', 'authentication level:i:2',
+             'prompt for credentials:i:0', 'enablecredsspsupport:i:0', 'authentication level:i:0',
              'screen mode id:i:2', 'use multimon:i:1', *redirect_lines, 'audiomode:i:0']
     lines += [x for x in network_lines if not x.startswith('autoreconnection enabled:')]
     lines.append('autoreconnection enabled:i:0')
