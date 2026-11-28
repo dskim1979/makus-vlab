@@ -36,7 +36,7 @@ GPU·vGPU·FPGA 가속 카드를 필요한 만큼 빌려 쓰게 합니다. 이 �
 | ![첫 설정](docs/images/setup-profile.png) | ![GPU 작업 큐](docs/images/gpu-queue.png) |
 | **환경 카탈로그** | **연구 데이터셋** |
 | ![환경 카탈로그](docs/images/env-catalog.png) | ![데이터셋](docs/images/datasets.png) |
-| **네트워크 구성도** (세그먼트 · 풀 · 열린 포트 · 점검) | **증설 예측** |
+| **네트워크 구성도** (노드 브리지 → VLAN · 분리 망 → 풀 → VM, 열린 포트 · 점검) | **증설 예측** |
 | ![네트워크 구성도](docs/images/net-map.png) | ![증설 예측](docs/images/forecast.png) |
 
 화면 전체는 [콘솔 저장소](https://github.com/dskim1979/makus-vlab-console#화면)에 있습니다.
@@ -68,7 +68,7 @@ GPU·vGPU·FPGA 가속 카드를 필요한 만큼 빌려 쓰게 합니다. 이 �
 | 접속 | RDP 우선(새 풀 기본: RDP · SPICE · 브라우저, `.rdp`는 H.264 · UDP를 mstsc가 고름, Windows는 첫 RDP 접속 때 원격 데스크톱 · 방화벽 · AVC444 · UDP를 게스트 에이전트로 설정, Linux는 xrdp가 3389에 있을 때만 — 없으면 NO_RDP로 SPICE · VNC), 브라우저(noVNC), SPICE(`.vv`), RDP 파일(`.rdp`, 게스트 에이전트로 주소 조회), 브라우저 RDP(Guacamole · guacamole-auth-json 서명 링크), 공유 풀 접속 라우팅(가장 덜 붐비는 데스크톱 · 최대 접속), 접속 기록, 사용자 전원 제어 |
 | 보안 게이트웨이 | 풀마다 두 경로 중 하나: **녹화 방식**(번들 Warpgate — 브라우저 RDP · SSH, RDP 파일, 세션 녹화, 1회용 티켓)과 **장치 연결 방식**(번들 RD 게이트웨이 rdpgw, 콘솔 443 `/remoteDesktopGateway/` — 내 PC 드라이브 · 프린터 · USB, 5분 1회용 토큰, 녹화 없음). 비밀번호는 저장 · 전달하지 않음(`pegaprox/vlab/warpgate.py`, `rdpgw.py`) |
 | 외부 데스크톱 | Guacamole 등록과 포트 확인(내장 Guacamole 자동 등록), 가상화하지 않는 실제 PC를 사용자에게 배정 |
-| 네트워크 | **격리**: 풀마다 Proxmox 방화벽, MOAVI 게이트웨이만 들어옴, 같은 풀 통신 · 추가 포트 · 나가는 통신(`netiso.py`). **분리**: Proxmox SDN VLAN · VXLAN 세그먼트와 IPAM, 노드 점검, 브리지로 NIC 고르기(`netseg.py`). **구성도**: 세그먼트 · 풀 · 데스크톱 · 열린 포트 · 점검 결과(심각한 것부터), 풀 간 통신 표, 풀별 규칙(다른 풀 지정 · 차단 — 마이크로 세그먼트, `api/vlab_netmap.py`) |
+| 네트워크 | **격리**: 풀마다 Proxmox 방화벽, MOAVI 게이트웨이만 들어옴, 같은 풀 통신 · 추가 포트 · 나가는 통신(`netiso.py`). **분리**: Proxmox SDN VLAN · VXLAN 세그먼트와 IPAM, 노드 점검, 브리지로 NIC 고르기(`netseg.py`). **구성도**: 노드 브리지(물리) → VLAN · 분리 망(논리) → 풀(열린 포트) → 데스크톱(NIC · VLAN 태그 · IP · 노드)의 연결, 점검 결과(심각한 것부터), 풀 간 통신 표, 풀별 규칙(다른 풀 지정 · 차단 — 마이크로 세그먼트, `api/vlab_netmap.py`) |
 | Windows 자동 로그인 | Moavi Logon: 포털 로그인 → RDP → 바로 바탕 화면(두 번째 비밀번호 없음). 모듈은 데스크톱에 스스로 설치, 도메인 조인 때 LSA 보호를 끄고 재시작(`logon_ca.py`, `logon_agent/`) |
 | GPU·vGPU | GPU 재고, NVIDIA vGPU 프로필, PCI 리소스 매핑, 풀 단위 GPU 정책(전체 GPU / vGPU), 머신 종류에 맞춘 슬롯(q35가 아니면 pcie=1 빼기), 카드 · 패스스루 점검(i440fx · SeaBIOS BAR · 벌루닝 · 자동 시작 · HA · AMD GPU 리셋 · vGPU 라이선스 · 같은 매핑 두 번), 카드가 있으면 메모리 포함 스냅샷 거부 |
 | FPGA | AMD Xilinx·Intel FPGA 카드 인식, 카드 대여·연장·반납·자동 반납, 보드 LAB(JTAG USB 연결, 또는 네트워크 JTAG — Xilinx hw_server · XVC · Intel Quartus jtagd를 host:port로 공유해 VM 설정 변경 없이 대여, RDP · Warpgate · SPICE 어느 화면 프로토콜에서나 사용([docs/board-lab-network-jtag.md](docs/board-lab-network-jtag.md)) · 대여 기간 · 자동 분리, Platform Cable USB II 펌웨어 전 ID 경고), Alveo 점검(PF0/PF1 기능 하나만 넘김 · 리셋 때 xclbin 지워짐), 빌드 작업 큐(빈 빌드 VM에서 차례로 실행), 카드별 사용 보고서(CSV) |
