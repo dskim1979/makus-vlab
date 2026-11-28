@@ -210,7 +210,7 @@ def test_guests_show_which_are_desktops_already(env):
 NODES = {
     'pve1': {'status': 'online', 'offline': False, 'cpu_percent': 12.5, 'mem_used': 8 * 1024 ** 3,
              'mem_total': 64 * 1024 ** 3, 'mem_percent': 12.5, 'disk_used': 10, 'disk_total': 100, 'uptime': 3600,
-             'loadavg': ['0.50', '0.40', '0.30'], 'cpuinfo': {'cpus': 32, 'model': 'AMD EPYC 9124'},
+             'loadavg': ['0.50', '0.40', '0.30'], 'cpuinfo': {'cpus': 32, 'cores': 16, 'sockets': 2, 'model': 'AMD EPYC 9124'},
              'pveversion': 'pve-manager/8.2.4', 'maintenance_mode': False},
     'pve2': {'status': 'offline', 'offline': True, 'cpu_percent': 0, 'mem_used': 0, 'mem_total': 0},
 }
@@ -241,6 +241,10 @@ def test_nodes_carry_ip_and_what_guests_are_given(env):
     one, two = admin.get(f'/api/vlab/admin/clusters/{CID}/nodes').get_json()['nodes']
     assert one['ip'] == '10.0.0.11' and two['ip'] == ''
     assert one['vcpus_given'] == sum(int(v.get('maxcpu') or 0) for v in RES if v.get('node') == 'pve1' and not v.get('template'))
+    on = [v for v in RES if v.get('node') == 'pve1' and not v.get('template') and v.get('status') == 'running']
+    assert one['vcpus_running'] == sum(int(v.get('maxcpu') or 0) for v in on)
+    assert one['mem_running'] == sum(int(v.get('maxmem') or 0) for v in on)
+    assert one['vcpus_running'] == 4 and two['vcpus_running'] == 0 and (one['cores'], two['cores']) == (16, 0)
 
 
 def test_cluster_rrd_weights_nodes_and_checks_the_timeframe(env):
@@ -902,6 +906,41 @@ def test_a_finished_clone_turns_ready(cloning):
                                                       'status': 'stopped'}]
     assert admin.get(f"/api/vlab/admin/pools/{pool['id']}/desktops").get_json()['desktops'][0]['state'] == 'stopped'
     assert store.list_desktops(pool['id'])[0]['state'] == 'ready'      # remembered, not re-derived each time
+
+
+def test_clone_sizes_the_desktops_once_the_copy_is_done(cloning):
+    _, admin, mgr, pool = cloning
+    bad = admin.post(f"/api/vlab/admin/pools/{pool['id']}/clone", json={'template_vmid': 900, 'count': 1, 'name_prefix': 'x', 'memory_mb': 100})
+    assert bad.status_code == 400
+    r = admin.post(f"/api/vlab/admin/pools/{pool['id']}/clone",
+                   json={'template_vmid': 900, 'count': 1, 'name_prefix': 'lab-c', 'cores': 6, 'memory_mb': 12288})
+    vmid = r.get_json()['created'][0]['vmid']
+    assert store.get_pool(pool['id'])['settings']['clone_spec'][str(vmid)] == {'cores': 6, 'memory': 12288}
+    mgr.update_vm_config.reset_mock()
+    mgr.update_vm_config.return_value = {'success': True}
+    mgr.get_vm_resources.return_value = RES + [TPL, {'vmid': vmid, 'node': 'pve1', 'name': 'lab-c-01', 'type': 'qemu', 'status': 'stopped'}]
+    admin.get(f"/api/vlab/admin/pools/{pool['id']}/desktops")
+    sized = [c for c in mgr.update_vm_config.call_args_list if c.args[1] == vmid and 'cores' in c.args[3]]
+    assert [c.args[3] for c in sized] == [{'cores': 6, 'sockets': 1, 'memory': 12288}]
+    assert str(vmid) not in store.get_pool(pool['id'])['settings']['clone_spec']      # written once
+
+
+def test_clone_grows_the_system_disk_and_picks_the_storage(cloning):
+    _, admin, mgr, pool = cloning
+    url = f"/api/vlab/admin/pools/{pool['id']}/clone"
+    assert admin.post(url, json={'template_vmid': 900, 'count': 1, 'name_prefix': 'x', 'storage': 'ceph-vm'}).status_code == 400   # linked
+    r = admin.post(url, json={'template_vmid': 900, 'count': 1, 'name_prefix': 'lab-d', 'full': True, 'storage': 'ceph-vm', 'disk_gb': 120})
+    assert r.status_code == 201, r.get_json()
+    assert mgr.clone_vm.call_args.kwargs['target_storage'] == 'ceph-vm'
+    vmid = r.get_json()['created'][0]['vmid']
+    mgr.update_vm_config.return_value = {'success': True}
+    mgr.get_vm_config.return_value = {'success': True, 'config': {'raw': {
+        'boot': 'order=ide2;scsi0;net0', 'ide2': 'local:iso/x.iso,media=cdrom', 'efidisk0': 'ceph-vm:vm-1-disk-1,size=4M',
+        'scsi0': 'ceph-vm:vm-1-disk-0,iothread=1,size=64G'}}}
+    mgr.resize_vm_disk.return_value = {'success': True}
+    mgr.get_vm_resources.return_value = RES + [TPL, {'vmid': vmid, 'node': 'pve1', 'name': 'lab-d-01', 'type': 'qemu', 'status': 'stopped'}]
+    admin.get(f"/api/vlab/admin/pools/{pool['id']}/desktops")
+    mgr.resize_vm_disk.assert_called_once_with('pve1', vmid, 'qemu', 'scsi0', '120G')
 
 
 def test_clone_skips_ids_in_use_and_numbers_after_existing_names(cloning):

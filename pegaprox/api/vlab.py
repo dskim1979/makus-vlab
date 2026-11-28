@@ -215,6 +215,88 @@ def _take_base(desk, node):
     return None
 
 
+def _apply_clone_spec(d, node):
+    """The vCPU and memory asked for at clone time (데스크톱 배포 > VM), written once the clone
+    is unlocked - PVE refuses config changes while it copies. Kept in the pool's settings
+    ('clone_spec' by VMID) until then, so a restart in between still applies it."""
+    pool = store.get_pool(d['pool_id']) or {}
+    settings = dict(pool.get('settings') or {})
+    pending = dict(settings.get('clone_spec') or {})
+    want = pending.pop(str(d['vmid']), None)
+    if not want:
+        return
+    store.set_pool_settings(pool['id'], dict(settings, clone_spec=pending))
+    body = {}
+    if want.get('cores'):
+        body['cores'] = int(want['cores'])
+        if d.get('vm_type', 'qemu') == 'qemu':
+            body['sockets'] = 1       # the template may have 2 sockets: vCPU = cores x sockets
+    if want.get('memory'):
+        body['memory'] = int(want['memory'])
+    mgr = cluster_managers.get(d['cluster_id'])
+    try:
+        r = mgr.update_vm_config(node, int(d['vmid']), d.get('vm_type', 'qemu'), body) if mgr and body else None
+    except Exception as e:
+        r = {'success': False, 'error': str(e)}
+    if r is not None and (not isinstance(r, dict) or not r.get('success')):
+        logging.warning(f"[VLAB] vCPU/memory of {d['vm_type']}/{d['vmid']} not set: {(r or {}).get('error') if isinstance(r, dict) else r}")
+    if want.get('disk_gb') and mgr:
+        err = _grow_boot_disk(mgr, node, d, int(want['disk_gb']))
+        if err:
+            logging.warning(f"[VLAB] disk of {d['vm_type']}/{d['vmid']} not grown to {want['disk_gb']} GB: {err}")
+
+
+_SYS_DISK_KEY = re.compile(r'^(scsi|virtio|sata|ide)\d+$')
+_SIZE = re.compile(r'(?:^|,)size=(\d+(?:\.\d+)?)([KMGT]?)(?:,|$)')
+
+
+def _disk_gb(value):
+    m = _SIZE.search(str(value or ''))
+    if not m:
+        return 0.0
+    return float(m.group(1)) * {'K': 1 / 1024 ** 2, 'M': 1 / 1024, 'G': 1, 'T': 1024, '': 1 / 1024 ** 3}[m.group(2)]
+
+
+def _boot_disk(raw, vm_type):
+    """The key of the guest's system disk: rootfs for a container; for a VM the first disk of
+    the boot order, else bootdisk, else the first scsi/virtio/sata/ide disk that is not a CD."""
+    if vm_type == 'lxc':
+        return 'rootfs' if raw.get('rootfs') else None
+    is_disk = lambda k: _SYS_DISK_KEY.match(k or '') and 'media=cdrom' not in str(raw.get(k, '')) and raw.get(k)
+    order = str(raw.get('boot') or '')
+    if 'order=' in order:
+        for k in order.split('order=', 1)[1].split(',')[0].split(';'):
+            if is_disk(k.strip()):
+                return k.strip()
+    if is_disk(raw.get('bootdisk')):
+        return raw['bootdisk']
+    return next((k for k in sorted(raw) if is_disk(k)), None)
+
+
+def _grow_boot_disk(mgr, node, d, gb):
+    """Grow the clone's system disk to gb (never shrink: PVE cannot). Error text or None."""
+    vm_type = d.get('vm_type', 'qemu')
+    try:
+        r = mgr.get_vm_config(node, int(d['vmid']), vm_type)
+    except Exception as e:
+        return str(e)[:200]
+    raw = r.get('config', {}).get('raw') if isinstance(r, dict) and r.get('success') else None
+    if not isinstance(raw, dict):
+        return 'could not read the config'
+    key = _boot_disk(raw, vm_type)
+    if not key:
+        return 'no system disk found'
+    if _disk_gb(raw.get(key)) >= gb:
+        return None
+    try:
+        r = mgr.resize_vm_disk(node, int(d['vmid']), vm_type, key, f'{gb}G')
+    except Exception as e:
+        return str(e)[:200]
+    if not isinstance(r, dict) or not r.get('success'):
+        return str((r or {}).get('error') if isinstance(r, dict) else r)[:200] or 'resize failed'
+    return None
+
+
 def _auto_base(d, vm):
     """A desktop of a reset/classroom pool gets its base right after its clone finished."""
     pool = store.get_pool(d['pool_id']) or {}
@@ -233,6 +315,7 @@ def _desktop_view(d, live):
         # the clone finished: the guest is on the cluster and no longer locked
         store.set_state(d['id'], 'ready')
         state = 'ready'
+        _apply_clone_spec(d, vm.get('node') or d['node'])
         _apply_gpu(d, vm.get('node') or d['node'], _gpu_policy(d.get('pool_settings')))
         _auto_base(d, vm)
     if state not in ('provisioning', 'resetting', 'error') and vm is not None:
@@ -989,7 +1072,7 @@ def cluster_nodes(cluster_id):
         return jsonify({'error': 'Could not read the nodes'}), 502
     if not isinstance(status, dict):
         status = {}
-    guests, running, desks, vcpus, vmem = {}, {}, {}, {}, {}
+    guests, running, desks, vcpus, vmem, rcpus, rmem = {}, {}, {}, {}, {}, {}, {}
     for vm in _vm_states(cluster_id).values():
         if vm.get('template') or vm.get('type') not in ('qemu', 'lxc'):
             continue
@@ -999,6 +1082,8 @@ def cluster_nodes(cluster_id):
         vmem[n] = vmem.get(n, 0) + int(_num(vm.get('maxmem')))
         if vm.get('status') == 'running':
             running[n] = running.get(n, 0) + 1
+            rcpus[n] = rcpus.get(n, 0) + int(_num(vm.get('maxcpu')))   # what the running guests hold (deploy capacity check)
+            rmem[n] = rmem.get(n, 0) + int(_num(vm.get('maxmem')))
     ips = {}
     try:   # node addresses from /cluster/status (best effort; a single node has none)
         entries = mgr._ha_cluster_status(timeout=4)
@@ -1025,6 +1110,8 @@ def cluster_nodes(cluster_id):
             'version': s.get('pveversion') or '', 'maintenance': bool(s.get('maintenance_mode')),
             'guests': guests.get(name, 0), 'running': running.get(name, 0), 'desktops': desks.get(name, 0),
             'ip': ips.get(name, ''), 'vcpus_given': vcpus.get(name, 0), 'mem_given': vmem.get(name, 0),
+            'vcpus_running': rcpus.get(name, 0), 'mem_running': rmem.get(name, 0),
+            'cores': int(min(_num(info.get('cores')), _num(info.get('cpus')) or _num(info.get('cores')))),   # physical cores, all sockets (PVE 9: 2x12 HT -> cores 24, cpus 48)
         })
     return jsonify({'nodes': out, 'connected': bool(getattr(mgr, 'is_connected', False))})
 
@@ -2607,7 +2694,10 @@ def _free_vmids(cluster_id, count, start, tenant_range, live):
 @bp.route('/api/vlab/admin/pools/<pool_id>/clone', methods=['POST'])
 @require_auth(perms=['vlab.pool.manage'])
 def clone_desktops(pool_id):
-    """Create desktops from a template: {template_vmid, count, name_prefix, full?, start_vmid?}.
+    """Create desktops from a template: {template_vmid, count, name_prefix, full?, start_vmid?, cores?, memory_mb?, disk_gb?, storage?}.
+
+    cores / memory_mb / disk_gb size each clone differently from the template (the system disk only
+    grows); they are written when the clone is done. storage: where a full clone goes.
 
     Linked clones by default (QEMU only; the template's storage must allow them). The clones
     are sent one after another; each becomes a 'provisioning' desktop that turns 'ready' once
@@ -2622,8 +2712,20 @@ def clone_desktops(pool_id):
         template_vmid = int(data.get('template_vmid'))
         count = int(data.get('count', 1))
         start_vmid = int(data['start_vmid']) if data.get('start_vmid') not in (None, '') else 0
+        cores = int(data['cores']) if data.get('cores') not in (None, '') else 0
+        memory_mb = int(data['memory_mb']) if data.get('memory_mb') not in (None, '') else 0
+        disk_gb = int(data['disk_gb']) if data.get('disk_gb') not in (None, '') else 0
     except (TypeError, ValueError):
-        return _bad('template_vmid, count and start_vmid must be numbers')
+        return _bad('template_vmid, count, start_vmid, cores, memory_mb and disk_gb must be numbers')
+    if disk_gb and not 1 <= disk_gb <= 64 * 1024:
+        return _bad('disk_gb must be 1 to 65536')
+    target_storage = str(data.get('storage') or '').strip()
+    if target_storage and not re.match(r'^[A-Za-z][A-Za-z0-9._-]{0,63}$', target_storage):
+        return _bad('storage: a storage id')
+    if cores and not 1 <= cores <= 512:
+        return _bad('cores must be 1 to 512')
+    if memory_mb and not 512 <= memory_mb <= 4 * 1024 * 1024:
+        return _bad('memory_mb must be 512 to 4194304')
     if not 1 <= count <= MAX_CLONES:
         return _bad(f'count must be 1 to {MAX_CLONES}')
     prefix = str(data.get('name_prefix') or '').strip()
@@ -2641,6 +2743,10 @@ def clone_desktops(pool_id):
     vm_type = tpl.get('type') or 'qemu'
     if vm_type == 'lxc' and not full:
         return _bad('Containers can only be full clones')
+    if target_storage and not full:
+        return _bad('A linked clone stays on the template storage - pick a full clone to choose one')
+    if disk_gb and tpl.get('maxdisk') and disk_gb * 1024 ** 3 < int(_num(tpl.get('maxdisk'))) - 1024 ** 2:
+        return _bad(f"disk_gb cannot be below the template's disk ({round(_num(tpl.get('maxdisk')) / 1024 ** 3)} GB)")
     try:
         tenant_range = tenant_vmid_range((acting_user() or {}).get('tenant_id') or 'default')
     except TenantRangeUnknown:
@@ -2664,19 +2770,26 @@ def clone_desktops(pool_id):
     created, failure = [], None
     for vmid, name in zip(vmids, names):
         r = mgr.clone_vm(tpl.get('node'), template_vmid, vm_type, vmid, name=name, full=full,
-                         description=f"vLAB pool '{pool['name']}'")
+                         description=f"vLAB pool '{pool['name']}'", **({'target_storage': target_storage} if target_storage else {}))
         if not isinstance(r, dict) or not r.get('success'):
             failure = {'vmid': vmid, 'name': name, 'error': str((r or {}).get('error') if isinstance(r, dict) else r)[:300]}
             break
         desk = store.add_desktop(pool, tpl.get('node'), vmid, name, vm_type, state='provisioning')
         created.append({'id': desk['id'], 'vmid': vmid, 'name': name, 'task': r.get('data')})
+    if created and (cores or memory_mb or disk_gb):
+        fresh = store.get_pool(pool['id']) or pool
+        pending = dict((fresh.get('settings') or {}).get('clone_spec') or {})
+        for c in created:
+            pending[str(c['vmid'])] = {k: v for k, v in (('cores', cores), ('memory', memory_mb), ('disk_gb', disk_gb)) if v}
+        store.set_pool_settings(pool['id'], dict(fresh.get('settings') or {}, clone_spec=pending))
     if created:
         from pegaprox.api.vlab_netseg import desktop_added as netseg_added
         netseg_added(store.get_pool(pool['id']) or pool)   # 네트워크 분리: unlocked clones move now, the rest within a minute
         # 템플릿 관리 counts the pools made from each template
-        used = set((pool.get('settings') or {}).get('templates') or [])
+        fresh = store.get_pool(pool['id']) or pool      # clone_spec may have just been written
+        used = set((fresh.get('settings') or {}).get('templates') or [])
         if template_vmid not in used:
-            store.set_pool_settings(pool['id'], dict(pool.get('settings') or {}, templates=sorted(used | {template_vmid})))
+            store.set_pool_settings(pool['id'], dict(fresh.get('settings') or {}, templates=sorted(used | {template_vmid})))
     log_audit(_user(), 'vlab.desktop.clone',
               f"{len(created)}/{count} from template {template_vmid} into pool '{pool['name']}'"
               + (f" - stopped at {failure['vmid']}: {failure['error'][:120]}" if failure else ''), get_client_ip())
