@@ -509,7 +509,7 @@ def test_rdp_first_windows_is_made_ready_and_linux_needs_an_rdp_server(env, monk
     mgr._fetch_qemu_ips.return_value = ['10.0.0.31']
     ran = []
     # the RDP setup runs only (the pool's device switches go in their own run: rdp_device_policy)
-    monkeypatch.setattr(nxt, '_agent_run', lambda m, n, v, cmd, **k: ('fDisableCdm' in cmd[-1] or ran.append(cmd[-1])) and None or (0, 'changed=1', '', ''))
+    monkeypatch.setattr(nxt, '_agent_run', lambda m, n, v, cmd, **k: ('fDisableCdm' in cmd[-1] or 'rdp_cert=' in cmd[-1] or ran.append(cmd[-1])) and None or (0, 'changed=1', '', ''))
     nxt._rdp_tuned.clear()
     os_kind = {'v': 'windows'}
     monkeypatch.setattr(nxt, '_guest_os', lambda *a: os_kind['v'])
@@ -1261,7 +1261,7 @@ def test_a_desktop_whose_rdp_answers_is_not_waited_for(env, monkeypatch):
     go, ran = threading.Event(), []
 
     def slow(m, n, v, cmd, **k):
-        if 'fDisableCdm' in cmd[-1]:
+        if 'fDisableCdm' in cmd[-1] or 'rdp_cert=' in cmd[-1]:
             return (0, '', '', '')
         go.wait(5)                                                 # Windows still starting PowerShell
         ran.append(cmd[-1])
@@ -1297,7 +1297,7 @@ def test_what_a_connect_did_in_a_desktop_is_kept_over_an_engine_restart(env, mon
     pool = store.create_pool('재시작', 'dedicated', CID)
     d = store.add_desktop(store.get_pool(pool['id']), 'pve1', 300, 'office-09')
     ran = []
-    monkeypatch.setattr(nxt, '_agent_run', lambda m, n, v, cmd, **k: ran.append(cmd[-1]) or (0, 'changed=0', '', ''))
+    monkeypatch.setattr(nxt, '_agent_run', lambda m, n, v, cmd, **k: ('rdp_cert=' in cmd[-1] or ran.append(cmd[-1])) and None or (0, 'changed=0', '', ''))
     pol = {'client_drives': True, 'client_printers': False, 'usb_redirect': True}
     nxt._rdp_devices_set.clear()
     nxt.rdp_device_policy(d, None, 'pve1', pol)
@@ -1307,3 +1307,22 @@ def test_what_a_connect_did_in_a_desktop_is_kept_over_an_engine_restart(env, mon
     assert len(ran) == 1                                     # not again
     nxt.rdp_device_policy(d, None, 'pve1', dict(pol, client_printers=True))
     assert len(ran) == 2                                     # the pool changed: again
+
+
+def test_the_desktops_rdp_certificate_is_read_once_and_kept(monkeypatch):
+    """MOAVI Desk remembers the desktop's own RDP certificate before the connect (no 'identity of the
+    remote computer' stop): the engine reads its SHA-1 in the desktop once, then keeps it a while."""
+    from pegaprox.api import vlab_next as vn
+    runs = []
+
+    def fake(mgr, node, vmid, cmd, **kw):
+        runs.append(cmd)
+        return 0, 'rdp_cert=0a1b2c3d4e5f60718293a4b5c6d7e8f901234567\r\n', '', ''
+    monkeypatch.setattr(vn, '_agent_run', fake)
+    vn._rdp_cert.pop('desk_cert1')
+    desk = {'id': 'desk_cert1', 'vmid': 501, 'name': 'w1'}
+    assert vn.rdp_cert_sha1(desk, None, 'pve1') == '0A1B2C3D4E5F60718293A4B5C6D7E8F901234567'
+    assert vn.rdp_cert_sha1(desk, None, 'pve1') == '0A1B2C3D4E5F60718293A4B5C6D7E8F901234567' and len(runs) == 1
+    monkeypatch.setattr(vn, '_agent_run', lambda *a, **k: (1, 'nope', '', 'boom'))
+    vn._rdp_cert.pop('desk_cert1')
+    assert vn.rdp_cert_sha1(desk, None, 'pve1') == ''              # unread: the warning asks, as before
