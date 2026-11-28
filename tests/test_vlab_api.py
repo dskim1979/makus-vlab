@@ -925,6 +925,24 @@ def test_clone_sizes_the_desktops_once_the_copy_is_done(cloning):
     assert str(vmid) not in store.get_pool(pool['id'])['settings']['clone_spec']      # written once
 
 
+def test_clone_grows_the_system_disk_and_picks_the_storage(cloning):
+    _, admin, mgr, pool = cloning
+    url = f"/api/vlab/admin/pools/{pool['id']}/clone"
+    assert admin.post(url, json={'template_vmid': 900, 'count': 1, 'name_prefix': 'x', 'storage': 'ceph-vm'}).status_code == 400   # linked
+    r = admin.post(url, json={'template_vmid': 900, 'count': 1, 'name_prefix': 'lab-d', 'full': True, 'storage': 'ceph-vm', 'disk_gb': 120})
+    assert r.status_code == 201, r.get_json()
+    assert mgr.clone_vm.call_args.kwargs['target_storage'] == 'ceph-vm'
+    vmid = r.get_json()['created'][0]['vmid']
+    mgr.update_vm_config.return_value = {'success': True}
+    mgr.get_vm_config.return_value = {'success': True, 'config': {'raw': {
+        'boot': 'order=ide2;scsi0;net0', 'ide2': 'local:iso/x.iso,media=cdrom', 'efidisk0': 'ceph-vm:vm-1-disk-1,size=4M',
+        'scsi0': 'ceph-vm:vm-1-disk-0,iothread=1,size=64G'}}}
+    mgr.resize_vm_disk.return_value = {'success': True}
+    mgr.get_vm_resources.return_value = RES + [TPL, {'vmid': vmid, 'node': 'pve1', 'name': 'lab-d-01', 'type': 'qemu', 'status': 'stopped'}]
+    admin.get(f"/api/vlab/admin/pools/{pool['id']}/desktops")
+    mgr.resize_vm_disk.assert_called_once_with('pve1', vmid, 'qemu', 'scsi0', '120G')
+
+
 def test_clone_skips_ids_in_use_and_numbers_after_existing_names(cloning):
     _, admin, mgr, pool = cloning
     admin.post(f"/api/vlab/admin/pools/{pool['id']}/clone", json={'template_vmid': 900, 'count': 2, 'name_prefix': 'lab-b'})
