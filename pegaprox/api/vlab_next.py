@@ -2339,34 +2339,41 @@ def rdp_device_policy(desk, mgr, node, pol, wait=8):
     return code
 
 
-# The desktop's own RDP certificate (self-signed by Windows): its SHA-1, so MOAVI Desk can remember it
-# before the connect the way "don't ask me again" does - the warning about the remote computer's
-# identity no longer stops the first connect, and a different certificate still warns.
-_rdp_cert = _Done('rdp_cert')     # desktop id -> (vmid, sha1 hex, when read)
+# The desktop's own RDP certificate (self-signed by Windows), so MOAVI Desk can remember it before the
+# connect the way "don't ask me again" does - the warning about the remote computer's identity no longer
+# stops the first connect, and a different certificate still warns. Windows keeps that answer as the
+# SHA-256 of the certificate (Terminal Server Client\Servers\<host>\CertHash, 32 bytes); the SHA-1 is the
+# thumbprint Windows names the certificate by.
+_rdp_cert = _Done('rdp_cert2')    # desktop id -> (vmid, sha1 hex, sha256 hex, when read)
 RDP_CERT_KEEP = 12 * 3600         # read again after this: Windows renews the certificate now and then
-_RDP_CERT_PS = ("$s = Get-CimInstance -Namespace root/cimv2/TerminalServices -ClassName Win32_TSGeneralSetting "
-                "-Filter \"TerminalName='RDP-tcp'\"; 'rdp_cert=' + $s.SSLCertificateSHA1Hash")
+_RDP_CERT_PS = ("$t = (Get-CimInstance -Namespace root/cimv2/TerminalServices -ClassName Win32_TSGeneralSetting "
+                "-Filter \"TerminalName='RDP-tcp'\").SSLCertificateSHA1Hash; 'rdp_cert=' + $t; "
+                "$c = @(Get-ChildItem 'Cert:\\LocalMachine\\Remote Desktop', 'Cert:\\LocalMachine\\My' -ErrorAction SilentlyContinue "
+                "| Where-Object { $_.Thumbprint -eq $t })[0]; "
+                "if ($c) { 'rdp_cert256=' + (-join ([Security.Cryptography.SHA256]::Create().ComputeHash($c.RawData) "
+                "| ForEach-Object { $_.ToString('X2') })) }")
 
 
-def rdp_cert_sha1(desk, mgr, node, wait=8):
-    """The SHA-1 (40 hex) of the certificate the desktop's RDP listener shows, or ''. Never raises."""
+def rdp_cert_hashes(desk, mgr, node, wait=8):
+    """{'sha1', 'sha256'} (hex) of the certificate the desktop's RDP listener shows, or None. Never raises."""
     import re as _re
     import time as _time
     had = _rdp_cert.get(desk['id'])
-    if had and had[0] == desk['vmid'] and _time.time() - float(had[2]) < RDP_CERT_KEEP:
-        return had[1]
+    if had and had[0] == desk['vmid'] and _time.time() - float(had[3]) < RDP_CERT_KEEP:
+        return {'sha1': had[1], 'sha256': had[2]}
     try:
         code, out, _err, e = _agent_run(mgr, node, desk['vmid'], ['powershell.exe', '-NoProfile', '-NonInteractive',
                                         '-ExecutionPolicy', 'Bypass', '-Command', _RDP_CERT_PS], wait=wait)
     except Exception as ex:
         code, out, e = None, '', str(ex)[:200]
     m = _re.search(r'rdp_cert=([0-9A-Fa-f]{40})', out or '')
-    if code != 0 or not m:
+    m2 = _re.search(r'rdp_cert256=([0-9A-Fa-f]{64})', out or '')
+    if code != 0 or not m or not m2:
         logging.info(f"[VLAB] RDP certificate of {desk.get('name')} not read: {e or (out or '').strip()[:120]}")
-        return ''
-    sha1 = m.group(1).upper()
-    _rdp_cert[desk['id']] = (desk['vmid'], sha1, _time.time())
-    return sha1
+        return None
+    sha1, sha256 = m.group(1).upper(), m2.group(1).upper()
+    _rdp_cert[desk['id']] = (desk['vmid'], sha1, sha256, _time.time())
+    return {'sha1': sha1, 'sha256': sha256}
 
 
 def rdp_listening(ip, port=3389, timeout=1.5):
@@ -2440,7 +2447,7 @@ def desktop_rdp_answer(desk, mgr, node, vmid, username, protocol, pool):
         steps = {'devices': lambda: rdp_device_policy(desk, mgr, node, pol)}
         if devices or not warpgate_serves_rdp(protocol):
             # the .rdp goes to the desktop itself (RD Gateway or direct): MOAVI Desk remembers its certificate
-            steps['cert'] = lambda: rdp_cert_sha1(desk, mgr, node)
+            steps['cert'] = lambda: rdp_cert_hashes(desk, mgr, node)
         if warpgate_serves_rdp(protocol) and not devices:
             # Warpgate opens RDP with the desktop's own NLA service account (made once per desktop).
             # Not on the devices route: the RD Gateway goes to the desktop itself, Warpgate is not on the way
@@ -2454,7 +2461,7 @@ def desktop_rdp_answer(desk, mgr, node, vmid, username, protocol, pool):
         done = _side_by_side(steps)
         sso_rdp = bool(done.get('nla'))
         if done.get('cert'):
-            rdp_cert = {'host': ip, 'port': port, 'sha1': done['cert']}
+            rdp_cert = {'host': ip, 'port': port, **done['cert']}
     if protocol == 'rdp' and pol['rdp_route'] == 'devices':
         # the pool's devices route: the .rdp through the bundled RD Gateway (rdpgw) with a token for
         # this desktop only; drives, printers and USB as the policy says (pegaprox/api/vlab_warpgate.py)
