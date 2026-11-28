@@ -1317,12 +1317,13 @@ def test_the_desktops_rdp_certificate_is_read_once_and_kept(monkeypatch):
 
     def fake(mgr, node, vmid, cmd, **kw):
         runs.append(cmd)
-        return 0, 'rdp_cert=0a1b2c3d4e5f60718293a4b5c6d7e8f901234567\r\n', '', ''
+        return 0, 'rdp_cert=0a1b2c3d4e5f60718293a4b5c6d7e8f901234567\r\nrdp_cert256=' + 'ab' * 32 + '\r\n', '', ''
     monkeypatch.setattr(vn, '_agent_run', fake)
     vn._rdp_cert.pop('desk_cert1')
     desk = {'id': 'desk_cert1', 'vmid': 501, 'name': 'w1'}
-    assert vn.rdp_cert_sha1(desk, None, 'pve1') == '0A1B2C3D4E5F60718293A4B5C6D7E8F901234567'
-    assert vn.rdp_cert_sha1(desk, None, 'pve1') == '0A1B2C3D4E5F60718293A4B5C6D7E8F901234567' and len(runs) == 1
+    want = {'sha1': '0A1B2C3D4E5F60718293A4B5C6D7E8F901234567', 'sha256': 'AB' * 32}
+    assert vn.rdp_cert_hashes(desk, None, 'pve1') == want
+    assert vn.rdp_cert_hashes(desk, None, 'pve1') == want and len(runs) == 1
     monkeypatch.setattr(vn, '_agent_run', lambda *a, **k: (1, 'nope', '', 'boom'))
     vn._rdp_cert.pop('desk_cert1')
-    assert vn.rdp_cert_sha1(desk, None, 'pve1') == ''              # unread: the warning asks, as before
+    assert vn.rdp_cert_hashes(desk, None, 'pve1') is None          # unread: the warning asks, as before
