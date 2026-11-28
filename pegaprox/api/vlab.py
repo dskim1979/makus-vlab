@@ -989,7 +989,7 @@ def cluster_nodes(cluster_id):
         return jsonify({'error': 'Could not read the nodes'}), 502
     if not isinstance(status, dict):
         status = {}
-    guests, running, desks, vcpus, vmem = {}, {}, {}, {}, {}
+    guests, running, desks, vcpus, vmem, rcpus, rmem = {}, {}, {}, {}, {}, {}, {}
     for vm in _vm_states(cluster_id).values():
         if vm.get('template') or vm.get('type') not in ('qemu', 'lxc'):
             continue
@@ -999,6 +999,8 @@ def cluster_nodes(cluster_id):
         vmem[n] = vmem.get(n, 0) + int(_num(vm.get('maxmem')))
         if vm.get('status') == 'running':
             running[n] = running.get(n, 0) + 1
+            rcpus[n] = rcpus.get(n, 0) + int(_num(vm.get('maxcpu')))   # what the running guests hold (deploy capacity check)
+            rmem[n] = rmem.get(n, 0) + int(_num(vm.get('maxmem')))
     ips = {}
     try:   # node addresses from /cluster/status (best effort; a single node has none)
         entries = mgr._ha_cluster_status(timeout=4)
@@ -1025,6 +1027,8 @@ def cluster_nodes(cluster_id):
             'version': s.get('pveversion') or '', 'maintenance': bool(s.get('maintenance_mode')),
             'guests': guests.get(name, 0), 'running': running.get(name, 0), 'desktops': desks.get(name, 0),
             'ip': ips.get(name, ''), 'vcpus_given': vcpus.get(name, 0), 'mem_given': vmem.get(name, 0),
+            'vcpus_running': rcpus.get(name, 0), 'mem_running': rmem.get(name, 0),
+            'cores': int(_num(info.get('cores')) * (_num(info.get('sockets')) or 1)),   # physical cores (cpus counts threads)
         })
     return jsonify({'nodes': out, 'connected': bool(getattr(mgr, 'is_connected', False))})
 

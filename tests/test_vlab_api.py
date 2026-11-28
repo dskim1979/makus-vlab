@@ -210,7 +210,7 @@ def test_guests_show_which_are_desktops_already(env):
 NODES = {
     'pve1': {'status': 'online', 'offline': False, 'cpu_percent': 12.5, 'mem_used': 8 * 1024 ** 3,
              'mem_total': 64 * 1024 ** 3, 'mem_percent': 12.5, 'disk_used': 10, 'disk_total': 100, 'uptime': 3600,
-             'loadavg': ['0.50', '0.40', '0.30'], 'cpuinfo': {'cpus': 32, 'model': 'AMD EPYC 9124'},
+             'loadavg': ['0.50', '0.40', '0.30'], 'cpuinfo': {'cpus': 32, 'cores': 8, 'sockets': 2, 'model': 'AMD EPYC 9124'},
              'pveversion': 'pve-manager/8.2.4', 'maintenance_mode': False},
     'pve2': {'status': 'offline', 'offline': True, 'cpu_percent': 0, 'mem_used': 0, 'mem_total': 0},
 }
@@ -241,6 +241,10 @@ def test_nodes_carry_ip_and_what_guests_are_given(env):
     one, two = admin.get(f'/api/vlab/admin/clusters/{CID}/nodes').get_json()['nodes']
     assert one['ip'] == '10.0.0.11' and two['ip'] == ''
     assert one['vcpus_given'] == sum(int(v.get('maxcpu') or 0) for v in RES if v.get('node') == 'pve1' and not v.get('template'))
+    on = [v for v in RES if v.get('node') == 'pve1' and not v.get('template') and v.get('status') == 'running']
+    assert one['vcpus_running'] == sum(int(v.get('maxcpu') or 0) for v in on)
+    assert one['mem_running'] == sum(int(v.get('maxmem') or 0) for v in on)
+    assert one['vcpus_running'] == 4 and two['vcpus_running'] == 0 and (one['cores'], two['cores']) == (16, 0)
 
 
 def test_cluster_rrd_weights_nodes_and_checks_the_timeframe(env):
