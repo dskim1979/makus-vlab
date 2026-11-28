@@ -102,8 +102,8 @@ def _live_group(mgr, pool_id, pol, groups):
 
 
 def _desktop(mgr, d, node, isolated, from_bridge, recorded_nic, running=False):
-    """{bridge, nic, nic_fw, vm_fw, policy_in, error} of one desktop, as Proxmox has it."""
-    out = {'bridge': '', 'nic': '', 'nic_fw': None, 'vm_fw': None, 'policy_in': '', 'error': '', 'ips': []}
+    """{bridge, nic, vlan, nic_fw, vm_fw, policy_in, error} of one desktop, as Proxmox has it."""
+    out = {'bridge': '', 'nic': '', 'vlan': None, 'nic_fw': None, 'vm_fw': None, 'policy_in': '', 'error': '', 'ips': []}
     path = _vm_path(node, d.get('vm_type'), d['vmid'])
     try:
         if running and d.get('vm_type', 'qemu') == 'qemu':
@@ -122,7 +122,9 @@ def _desktop(mgr, d, node, isolated, from_bridge, recorded_nic, running=False):
         if not nic:
             nic = (vlab_netseg._first_nic(cfg) or ('', ''))[0] or ''
         kv = netseg.nic_parts(nics.get(nic, ''))[0] if nic else {}
-        out.update(nic=nic, bridge=kv.get('bridge') or '', nic_fw=kv.get('firewall') == '1')
+        tag = str(kv.get('tag') or '')
+        out.update(nic=nic, bridge=kv.get('bridge') or '', nic_fw=kv.get('firewall') == '1',
+                   vlan=int(tag) if tag.isdigit() else None)    # the NIC's VLAN tag (none: untagged)
         if isolated:
             o = _data(mgr._api_get(_fw(mgr, f'{path}/firewall/options'), timeout=8))
             if isinstance(o, dict):
@@ -206,7 +208,7 @@ def cluster_map(cluster_id):
                          'fw_off': len(fw_off), 'on_segment': len(on_seg),
                          'errors': len([i for i in info.values() if i['error']])},
             'problem': iso_st.get('problem') or seg_st.get('problem') or '',
-            'vms': [dict({k: (info.get(d['id']) or {}).get(k) for k in ('bridge', 'nic_fw', 'vm_fw', 'policy_in', 'ips', 'error')},
+            'vms': [dict({k: (info.get(d['id']) or {}).get(k) for k in ('bridge', 'nic', 'vlan', 'nic_fw', 'vm_fw', 'policy_in', 'ips', 'error')},
                          id=d['id'], name=d['name'], vmid=d['vmid'],
                          node=(vms.get(int(d['vmid'])) or {}).get('node') or d['node'],
                          status=(vms.get(int(d['vmid'])) or {}).get('status') or 'unknown',

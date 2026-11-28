@@ -37,7 +37,7 @@ def nm(api, seed, monkeypatch):
     from pegaprox.api import vlab_netiso, vlab_netseg
     admin = api.as_user(seed.user('root', role='admin'))
     fw = FakeFW({400: {'config': {'net0': 'virtio=BC:24:11:00:00:01,bridge=vmbr0'}, 'ips': []},
-                 401: {'config': {'net0': 'virtio=BC:24:11:00:00:02,bridge=vmbr0'}, 'ips': []}})
+                 401: {'config': {'net0': 'virtio=BC:24:11:00:00:02,bridge=vmbr0,tag=120'}, 'ips': []}})
     res = [{'vmid': 400, 'node': 'pve1', 'name': 'win-01', 'type': 'qemu', 'status': 'stopped'},
            {'vmid': 401, 'node': 'pve1', 'name': 'win-02', 'type': 'qemu', 'status': 'stopped'}]
     mgr = api.make_fake_manager(CID, get_vm_resources=res)
@@ -171,6 +171,7 @@ def test_pool_to_pool_rules_drops_first_and_the_desktops(nm):
     assert {'dir': 'in', 'peer': 'pool_other', 'cidr': '', 'proto': 'tcp', 'port': '445', 'note': 'smb', 'action': 'accept',
             'pool': other['id']} in p['rules']
     assert [v['vmid'] for v in p['vms']] == [400, 401] and p['vms'][0]['bridge'] == 'vmbr0'
+    assert [(v['nic'], v['vlan']) for v in p['vms']] == [('net0', None), ('net0', 120)]    # the NIC and its VLAN tag
     f = next(x for x in m['findings'] if x['code'] == 'peer_out_missing')            # 연구소 sends only its list
     assert f['pool'] == other['id'] and '445' in f['detail']
 
