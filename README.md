@@ -5,7 +5,7 @@
 <h3 align="center">일반 업무 · 대학교 실습실 · 연구소 · FPGA/AI 연구실을 위한 가상 데스크톱(VDI) 플랫폼</h3>
 
 <p align="center">
-  <a href="https://github.com/dskim1979/makus-vlab/releases/latest"><img alt="Version" src="https://img.shields.io/badge/version-1.4.0-blue"></a>
+  <a href="https://github.com/dskim1979/makus-vlab/releases/latest"><img alt="Version" src="https://img.shields.io/badge/version-1.4.1-blue"></a>
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-1559d6"></a>
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-1559d6">
   <img alt="Proxmox VE" src="https://img.shields.io/badge/Proxmox%20VE-8.x-1559d6">
@@ -17,8 +17,8 @@
 
 **MOAVI Desk** 은 Proxmox VE 위에서 동작하는 VDI 플랫폼입니다. 연구원·개발자·교육생·직원에게 데스크톱을 나눠 주고,
 GPU·vGPU·FPGA 가속 카드를 필요한 만큼 빌려 쓰게 합니다. 이 저장소는 vLAB 의 **엔진(API 서버)** 입니다.
-관리 콘솔과 사용자 작업 공간은 [makus-vlab-console](https://github.com/dskim1979/makus-vlab-console), 전용 클라이언트는 [moavi-desk](https://github.com/dskim1979/moavi-desk) ([v1.1.10](https://github.com/dskim1979/moavi-desk/releases/latest): Windows · macOS · Android, RDP 를 자체 창으로, 인증서 경고 없이 접속) 입니다.
-엔진과 콘솔은 같은 버전 번호를 씁니다(지금 **1.4.0**). 바뀐 내용은 [릴리스](https://github.com/dskim1979/makus-vlab/releases)에 있습니다.
+관리 콘솔과 사용자 작업 공간은 [makus-vlab-console](https://github.com/dskim1979/makus-vlab-console), 전용 클라이언트는 [moavi-desk](https://github.com/dskim1979/moavi-desk) ([v1.1.11](https://github.com/dskim1979/moavi-desk/releases/latest): Windows · macOS · Android, RDP 를 자체 창으로, 인증서 경고 없이 접속, 업데이트 알림 · 설치) 입니다.
+엔진과 콘솔은 같은 버전 번호를 씁니다(지금 **1.4.1**). 바뀐 내용은 [릴리스](https://github.com/dskim1979/makus-vlab/releases)에 있습니다.
 
 <p align="center"><img src="docs/images/portal.png" alt="사용자 작업 공간" width="900"></p>
 
@@ -65,6 +65,7 @@ GPU·vGPU·FPGA 가속 카드를 필요한 만큼 빌려 쓰게 합니다. 이 �
 | 데스크톱 풀 | 전용·초기화·공유·일정형·빌드 팜 풀, 템플릿 일괄 복제(VMID·이름 자동), 풀 편집, 사용자 할당과 VM 권한 연동 |
 | 배포 · 복제 | 배포 마법사와 '템플릿에서 복제'의 **용량 점검**(노드 메모리 · 코어 · 디스크, 노드 한 대가 빠져도 되는지). 공유 저장소(SAN LVM · Ceph · NFS)면 새 VM을 여유 있는 노드에 **나눠 등록**, 전체 복제는 템플릿 노드에서 **2개씩** 돌리고 끝나는 대로 다음 것(`api/vlab.py` `_clone_queue`) |
 | 유지 관리 작업 | Windows 업데이트 · Defender 검사를 정한 시간에 풀이나 VM 단위로 몇 대씩 나눠 실행(전체 · 노드별 동시 수). 연결된 사용자가 있으면 기다리고(연결만 끊은 세션은 진행), 재시작은 사용자가 없을 때만(`api/vlab_maint.py`) |
+| 릴리스 업데이트 | 하루 한 번 GitHub에서 엔진 · 콘솔 · 전용 클라이언트의 최신 릴리스(노트 · OS별 설치 파일)를 읽어, 관리 콘솔 설정 > 업데이트 · 정보 창, 웹 포털, 전용 클라이언트에 새 버전을 알림. 폐쇄망은 직접 입력 · 버전 고정, 사용자 클라이언트 버전 분포와 최소 버전(`api/vlab_updates.py`) |
 | VM 관리 | VM 만들기(ISO · Windows 11은 UEFI/TPM 자동), ISO 업로드 · URL로 받기, 설정 · 디스크 · 네트워크 변경, 스냅샷, 노드 이동, 템플릿 변환, 삭제, 관리자 화면 열기(감사 기록) — 모두 VM별 권한(ACL) 검사 |
 | 풀 권한 | 사용자 · 부서(하위 포함) · AD/LDAP 그룹 단위 이용 권한, 권한이 있으면 포털에서 직접 받기(전용 · 초기화 · 빌드 팜) |
 | 초기화 · 이미지 | 기준 스냅숏 자동 생성, 데스크톱·풀 단위 초기화(접속 중인 데스크톱은 건너뜀), 골든 이미지 버전 · 배포, 새 버전으로 일괄 교체(할당 · 권한 이전), **템플릿 만들기**(일반 업무 · 연구원 · GPU · NPU · FPGA 무인 설치, Windows 6시간 · Linux 4시간 제한, 설치 화면 보기, `desktpl.py`) |

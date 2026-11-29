@@ -356,6 +356,8 @@ SYNC_TABLES = (
     'vlab_logon_ca', 'vlab_logon_config', 'vlab_logon_issued', 'vlab_logon_installs',
     # 유지 관리 작업: jobs, runs and each VM's place in them - a new leader carries on the runs (pegaprox/api/vlab_maint.py)
     'vlab_maint_jobs', 'vlab_maint_runs', 'vlab_maint_items',
+    # 업데이트: which client version each user last signed in with (pegaprox/api/vlab_updates.py)
+    'vlab_client_seen',
     # the portal 파일 panel's transfers (per-day limit, audit) (pegaprox/api/vlab_desk_files.py)
     'vlab_desktop_file_log',
     # the signing key Warpgate checks MOAVI Desk sign-ins with (sealed; pegaprox/vlab/wg_oidc.py)
