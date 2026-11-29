@@ -270,6 +270,21 @@ def test_a_disconnected_session_does_not_hold_a_vm_back(mt):
     assert g.results['restarts'] == [113]
 
 
+def test_a_cluster_not_connected_yet_waits_instead_of_ending_the_run(mt):
+    """After an engine restart the cluster connects a little later: the run must not end on it."""
+    g = mt['g']
+    _job(mt, targets=[{'cluster_id': CID, 'vmid': 113}])
+    day = datetime.combine(datetime.now().date(), datetime.min.time())
+    mt['mgr'].is_connected = False
+    _tick(mt, day + timedelta(hours=2, minutes=1))
+    run_id = mt['admin'].get('/api/vlab/admin/maintenance').get_json()['runs'][0]['id']
+    d = _detail(mt, run_id)
+    assert d['run']['state'] == 'running' and d['items'][0]['state'] == 'queued' and d['items'][0]['code'] == 'NO_CLUSTER'
+    mt['mgr'].is_connected = True
+    _tick(mt, day + timedelta(hours=2, minutes=2))
+    assert g.running() == [113]
+
+
 def test_a_portal_session_left_open_does_not_block_when_nobody_is_signed_in(mt):
     """An .rdp connect whose client never reports its end leaves its session row open; the guest
     agent says nobody is on the desktop, so it runs. Without an agent answer a recent row still counts."""

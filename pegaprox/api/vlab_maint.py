@@ -564,6 +564,7 @@ def _check_vm(item):
     return mgr, node, None
 
 
+WAIT_FOR = ('NO_CLUSTER', 'NO_AGENT')     # passing states: the VM stays queued while the window is open
 WHY = {'NO_CLUSTER': 'cluster not connected', 'NO_VM': 'VM not found', 'NOT_RUNNING': 'VM is not running',
        'NO_AGENT': 'guest agent does not answer', 'NOT_WINDOWS': 'not a Windows VM'}
 
@@ -730,6 +731,8 @@ def maint_tick(now=None):
                     if over and item['code'] == 'BUSY':     # in use until the end: skipped as in use
                         _set_item(item['id'], state='skipped', code='BUSY', ended_at=now_ts,
                                   detail=item['detail'].replace(' - put off', '') + ' until the end of the window')
+                    elif over and item['code'] in WAIT_FOR:
+                        _set_item(item['id'], state='skipped', code=item['code'], ended_at=now_ts, detail=item['detail'])
                     else:
                         _set_item(item['id'], state='skipped', code=code, ended_at=now_ts,
                                   detail=item['detail'] or ('the window ended' if over else 'stopped by an admin'))
@@ -742,6 +745,10 @@ def maint_tick(now=None):
                 if item['state'] != 'queued':
                     continue
                 mgr, node, why = _check_vm(item)
+                if why in WAIT_FOR:          # the engine just started, an agent still starting: again next round
+                    _set_item(item['id'], code=why, detail=WHY[why])
+                    done['waiting'] += 1
+                    continue
                 if why:
                     _set_item(item['id'], state='skipped', code=why, detail=WHY[why], ended_at=now_ts)
                     done['skipped'] += 1
