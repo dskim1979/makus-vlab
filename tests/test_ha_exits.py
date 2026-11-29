@@ -750,6 +750,8 @@ AUTOMATIONS = {
     ('pegaprox/api/vlab_directory.py', 'start_autojoin_thread'): (1, 'confirm'),
     # MOAVI Desk: the desktop sign-in module installed on the Windows desktops of desktop_sso pools
     ('pegaprox/api/vlab_logon.py', 'start_install_thread'): (1, 'confirm'),
+    # MOAVI Desk: 유지 관리 작업 - Windows Update / Defender scans over the guest agent, a few at a time
+    ('pegaprox/api/vlab_maint.py', 'start_maint_thread'): (1, 'confirm'),
     ('pegaprox/api/clusters.py', 'trigger_balance_now'): (1, 'confirm'),
     ('pegaprox/api/clusters.py', 'install_self_fence_agent'): (1, 'job'),
     ('pegaprox/api/clusters.py', 'uninstall_self_fence_agent'): (1, 'job'),
@@ -1013,6 +1015,8 @@ CONFIRM_SITES = [
     ('pegaprox/api/vlab_directory.py', 'autojoin_round', ['join_desktop']),
     # the desktop sign-in module (guest agent), and LSA protection off with a restart
     ('pegaprox/api/vlab_logon.py', 'install_round', ['install_and_record']),
+    # maintenance jobs: a script started, looked at, stopped at the window's end; a restart after it
+    ('pegaprox/api/vlab_maint.py', 'maint_tick', ['_poll_item', '_stop_item', '_start_item', '_restart_vm']),
     ('pegaprox/core/manager.py', 'PegaProxManager._ha_recovery_worker',
      ['_ha_ssh_stop_vms_on_node', '_ha_write_poison_pill', '_ha_fence_outside', '_ha_fence_node']),
     ('pegaprox/core/manager.py', 'PegaProxManager._ha_start_vm_on_node',

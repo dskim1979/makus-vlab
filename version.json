@@ -125,6 +125,7 @@
     "pegaprox/api/vlab_netiso.py",
     "pegaprox/api/vlab_netseg.py",
     "pegaprox/api/vlab_logon.py",
+    "pegaprox/api/vlab_maint.py",
     "pegaprox/api/vlab_netmap.py",
     "pegaprox/api/vlab_accounts.py",
     "pegaprox/api/vlab_directory.py",

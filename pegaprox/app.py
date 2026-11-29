@@ -1692,6 +1692,13 @@ def main(debug_mode=False):
     except Exception as e:
         print(f"Desktop sign-in CA not imported: {e}")
 
+    # MOAVI Desk - 유지 관리 작업: Windows Update / Defender scans at their times, a few at a time
+    try:
+        from pegaprox.api.vlab_maint import start_maint_thread
+        start_maint_thread()
+    except Exception as e:
+        print(f"Maintenance jobs not started: {e}")
+
     # MOAVI Desk - the bundled Warpgate connects itself at first start (VLAB_WARPGATE=1, nothing configured yet)
     try:
         from pegaprox.vlab.warpgate import start_auto_connect
