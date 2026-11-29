@@ -1847,8 +1847,12 @@ def test_full_clones_beyond_the_first_ones_wait_their_turn(cloning, monkeypatch)
     monkeypatch.setattr(v, 'CLONE_POLL', 0)
     monkeypatch.setattr(v.time, 'sleep', lambda s: done.update(
         sorted(u for u in args[5])[:1]))                                    # one running copy finishes per round
+    mgr.get_vm_resources.return_value = RES + [TPL] + [{'vmid': c['vmid'], 'node': 'pve1', 'name': c['name'], 'type': 'qemu',
+                                                       'status': 'stopped'} for c in body]
     target(*args)
     assert mgr.clone_vm.call_count == 5 and not args[5] and not args[6]   # all started, none left running or waiting
+    # the queue turned them ready itself - nobody opened the pool's list
+    assert {d['state'] for d in store.list_desktops(pool['id'])} == {'ready'}
 
 
 def test_a_failed_queued_clone_takes_the_rest_off(cloning, monkeypatch):

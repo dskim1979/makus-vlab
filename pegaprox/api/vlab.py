@@ -308,17 +308,22 @@ def _auto_base(d, vm):
         logging.warning(f"[VLAB] base snapshot of {d['vm_type']}/{d['vmid']} failed: {err}")
 
 
+def _clone_done(d, vm):
+    """A clone finished (the guest is on the cluster, unlocked): ready, sized, its GPU and its base."""
+    store.set_state(d['id'], 'ready')
+    _apply_clone_spec(d, vm.get('node') or d['node'])
+    _apply_gpu(d, vm.get('node') or d['node'], _gpu_policy(d.get('pool_settings')))
+    _auto_base(d, vm)
+
+
 def _desktop_view(d, live):
     """What the console shows for one desktop (docs/vlab-design.md 4-3)."""
     state = d.get('state') or 'ready'
     vm = live.get(int(d['vmid']))
     if state == 'provisioning' and vm is not None and not vm.get('lock'):
         # the clone finished: the guest is on the cluster and no longer locked
-        store.set_state(d['id'], 'ready')
+        _clone_done(d, vm)
         state = 'ready'
-        _apply_clone_spec(d, vm.get('node') or d['node'])
-        _apply_gpu(d, vm.get('node') or d['node'], _gpu_policy(d.get('pool_settings')))
-        _auto_base(d, vm)
     if state not in ('provisioning', 'resetting', 'error') and vm is not None:
         state = 'ready' if vm.get('status') == 'running' else 'stopped'
     elif state != 'provisioning' and vm is None and live:
@@ -2729,6 +2734,19 @@ def _clone_nodes(cluster_id, mgr, tpl, full, target_storage, count, mem_each, li
     return out
 
 
+def _finish_queued(cluster_id, desktop_id):
+    """A copy of the queue finished: the desktop turns ready now, sized and based - not only when an
+    admin next opens the pool's list."""
+    d = next((x for x in store.list_desktops() if x['id'] == desktop_id), None)
+    vm = _vm_states(cluster_id).get(int(d['vmid'])) if d else None
+    if d and d.get('state') == 'provisioning' and vm is not None and not vm.get('lock'):
+        d = dict(d, pool_settings=(store.get_pool(d['pool_id']) or {}).get('settings'))   # the GPU step reads them
+        try:
+            _clone_done(d, vm)
+        except Exception as e:
+            logging.warning(f"[VLAB] finishing clone {d.get('vmid')}: {str(e)[:200]}")
+
+
 def _clone_queue(cluster_id, pool_id, home, template_vmid, vm_type, running, waiting, kw):
     """The full clones behind the first ones: one starts each time a running copy finishes, so no
     more than FULL_CLONES_AT_ONCE copy at once. running: {upid: desktop id}; waiting: [(desktop id,
@@ -2745,6 +2763,8 @@ def _clone_queue(cluster_id, pool_id, home, template_vmid, vm_type, running, wai
             running.pop(upid)
             if (st.get('exitstatus') or '') != 'OK':
                 failed = (did, st.get('exitstatus') or 'clone failed')
+            else:
+                _finish_queued(cluster_id, did)
         while not failed and waiting and len(running) < FULL_CLONES_AT_ONCE:
             did, vmid, name, node = waiting.pop(0)
             r = mgr.clone_vm(home, template_vmid, vm_type, vmid, name=name, full=True,
