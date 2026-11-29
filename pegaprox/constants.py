@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 
 # Version
-PEGAPROX_VERSION = "1.3.0"
+PEGAPROX_VERSION = "1.4.0"
 PEGAPROX_BUILD = "2026.10.07"
 
 # File Paths & Directories

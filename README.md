@@ -5,7 +5,7 @@
 <h3 align="center">일반 업무 · 대학교 실습실 · 연구소 · FPGA/AI 연구실을 위한 가상 데스크톱(VDI) 플랫폼</h3>
 
 <p align="center">
-  <img alt="Engine version" src="https://img.shields.io/badge/version-1.3.0-blue">
+  <a href="https://github.com/dskim1979/makus-vlab/releases/latest"><img alt="Version" src="https://img.shields.io/badge/version-1.4.0-blue"></a>
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-1559d6"></a>
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-1559d6">
   <img alt="Proxmox VE" src="https://img.shields.io/badge/Proxmox%20VE-8.x-1559d6">
@@ -17,7 +17,8 @@
 
 **MOAVI Desk** 은 Proxmox VE 위에서 동작하는 VDI 플랫폼입니다. 연구원·개발자·교육생·직원에게 데스크톱을 나눠 주고,
 GPU·vGPU·FPGA 가속 카드를 필요한 만큼 빌려 쓰게 합니다. 이 저장소는 vLAB 의 **엔진(API 서버)** 입니다.
-관리 콘솔과 사용자 작업 공간은 [makus-vlab-console](https://github.com/dskim1979/makus-vlab-console), Windows 클라이언트는 [moavi-desk](https://github.com/dskim1979/moavi-desk) ([v1.1.2](https://github.com/dskim1979/moavi-desk/releases/latest): RDP 를 자체 창으로, 장치 선택 · **장치** 메뉴) 입니다.
+관리 콘솔과 사용자 작업 공간은 [makus-vlab-console](https://github.com/dskim1979/makus-vlab-console), 전용 클라이언트는 [moavi-desk](https://github.com/dskim1979/moavi-desk) ([v1.1.9](https://github.com/dskim1979/moavi-desk/releases/latest): Windows · macOS · Android, RDP 를 자체 창으로, 인증서 경고 없이 접속) 입니다.
+엔진과 콘솔은 같은 버전 번호를 씁니다(지금 **1.4.0**). 바뀐 내용은 [릴리스](https://github.com/dskim1979/makus-vlab/releases)에 있습니다.
 
 <p align="center"><img src="docs/images/portal.png" alt="사용자 작업 공간" width="900"></p>
 
