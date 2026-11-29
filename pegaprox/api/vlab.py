@@ -117,6 +117,7 @@ import json
 from datetime import datetime
 import re
 import time
+import threading
 import logging
 
 from flask import Blueprint, current_app, jsonify, request
@@ -2675,6 +2676,97 @@ def add_desktop(pool_id):
 
 
 MAX_CLONES = 100
+# Full clones copy the whole disk, and the copy runs on the template's node: many at once share its
+# storage link (a SAN's HBA / iSCSI port) and slow each other and the desktops already running there.
+# This many run at once; the rest wait their turn behind them (_clone_queue).
+FULL_CLONES_AT_ONCE = 2
+CLONE_WAIT = 12 * 3600          # a queued run gives up waiting on a clone task after this
+CLONE_POLL = 5
+
+
+def _shared_storages(cluster_id, mgr):
+    """The storage ids every node sees (shared), from the core's cluster-wide read; set() when unknown."""
+    from pegaprox.api import clusters as core_clusters
+    try:
+        rows = core_clusters.cluster_storage_resources(cluster_id, mgr) or []
+    except Exception as e:
+        logging.debug(f'[VLAB] storage of {cluster_id}: {e}')
+        return set()
+    return {r.get('storage') for r in rows if isinstance(r, dict) and r.get('shared')}
+
+
+def _clone_nodes(cluster_id, mgr, tpl, full, target_storage, count, mem_each, live):
+    """The node each new desktop goes to. On shared storage (a SAN's LVM, Ceph, NFS) any node can
+    run it: spread them over the online nodes, each to the one with the most memory not yet given to
+    its guests (counting the ones placed before it) - all of a class starting at once must not land
+    on the template's node. Otherwise (local disks) all stay on the template's node."""
+    home = tpl.get('node')
+    if full and target_storage:
+        stores = {target_storage}
+    else:
+        disks = _template_disks(cluster_id, tpl)
+        stores = {d['storage'] for d in disks or []}
+    if not stores or not stores <= _shared_storages(cluster_id, mgr):
+        return [home] * count
+    try:
+        status = mgr.get_node_status() or {}
+    except Exception as e:
+        logging.debug(f'[VLAB] node status of {cluster_id}: {e}')
+        status = {}
+    free = {n: _num(s.get('mem_total')) for n, s in (status.items() if isinstance(status, dict) else [])
+            if isinstance(s, dict) and not s.get('offline') and s.get('status') == 'online' and not s.get('maintenance_mode')
+            and _num(s.get('mem_total')) > 0}
+    if len(free) < 2 or home not in free:
+        return [home] * count
+    for vm in live.values():
+        if vm.get('node') in free and not vm.get('template') and vm.get('type') in ('qemu', 'lxc'):
+            free[vm['node']] -= _num(vm.get('maxmem'))
+    out = []
+    for _ in range(count):
+        n = max(sorted(free), key=lambda k: free[k])
+        out.append(n)
+        free[n] -= mem_each
+    return out
+
+
+def _clone_queue(cluster_id, pool_id, home, template_vmid, vm_type, running, waiting, kw):
+    """The full clones behind the first ones: one starts each time a running copy finishes, so no
+    more than FULL_CLONES_AT_ONCE copy at once. running: {upid: desktop id}; waiting: [(desktop id,
+    vmid, name, node)], already listed as 'provisioning'. A failed copy marks its desktop 'error' and
+    the ones not started are taken off the pool (as a failure in the request stops the run)."""
+    started = time.time()
+    while (running or waiting) and time.time() - started < CLONE_WAIT:
+        mgr = cluster_managers.get(cluster_id)
+        failed = None
+        for upid, did in list(running.items()):
+            st = mgr.get_task_status(home, upid) if mgr else None
+            if not isinstance(st, dict) or st.get('status') != 'stopped':
+                continue
+            running.pop(upid)
+            if (st.get('exitstatus') or '') != 'OK':
+                failed = (did, st.get('exitstatus') or 'clone failed')
+        while not failed and waiting and len(running) < FULL_CLONES_AT_ONCE:
+            did, vmid, name, node = waiting.pop(0)
+            r = mgr.clone_vm(home, template_vmid, vm_type, vmid, name=name, full=True,
+                             **({'target_node': node} if node != home else {}), **kw) if mgr else None
+            if isinstance(r, dict) and r.get('success') and r.get('data'):
+                running[str(r['data'])] = did
+            else:
+                failed = (did, str((r or {}).get('error') if isinstance(r, dict) else 'cluster not connected')[:200])
+        if failed:
+            store.set_state(failed[0], 'error')
+            for did, vmid, _name, _node in waiting:
+                store.remove_desktop(did)
+            log_audit('system', 'vlab.desktop.clone', f"pool {pool_id}: a queued clone failed ({failed[1][:120]}); "
+                      f"{len(waiting)} not started were taken off the pool", '')
+            waiting = []
+        if running or waiting:
+            time.sleep(CLONE_POLL)
+    if waiting:
+        for did, *_ in waiting:
+            store.remove_desktop(did)
+        log_audit('system', 'vlab.desktop.clone', f"pool {pool_id}: gave up after {CLONE_WAIT // 3600} h; "
+                  f"{len(waiting)} not started were taken off the pool", '')
 _NAME_OK = re.compile(r'^[A-Za-z0-9][A-Za-z0-9-]{0,40}$')
 
 
@@ -2767,15 +2859,37 @@ def clone_desktops(pool_id):
             names.append(cand)
         n += 1
 
-    created, failure = [], None
-    for vmid, name in zip(vmids, names):
-        r = mgr.clone_vm(tpl.get('node'), template_vmid, vm_type, vmid, name=name, full=full,
-                         description=f"vLAB pool '{pool['name']}'", **({'target_storage': target_storage} if target_storage else {}))
+    home = tpl.get('node')
+    mem_each = (memory_mb * 1024 ** 2) if memory_mb else _num(tpl.get('maxmem'))
+    nodes = _clone_nodes(pool['cluster_id'], mgr, tpl, full, target_storage, count, mem_each, live)
+    kw = {'description': f"vLAB pool '{pool['name']}'", **({'target_storage': target_storage} if target_storage else {})}
+    created, failure, running, waiting = [], None, {}, []
+    for i, (vmid, name, node) in enumerate(zip(vmids, names, nodes)):
+        if full and i >= FULL_CLONES_AT_ONCE:
+            # a full copy waits for a free turn (_clone_queue); listed now so the pool shows it coming
+            desk = store.add_desktop(pool, node, vmid, name, vm_type, state='provisioning')
+            waiting.append((desk['id'], vmid, name, node))
+            created.append({'id': desk['id'], 'vmid': vmid, 'name': name, 'node': node, 'task': None, 'queued': True})
+            continue
+        r = mgr.clone_vm(home, template_vmid, vm_type, vmid, name=name, full=full,
+                         **({'target_node': node} if node != home else {}), **kw)
         if not isinstance(r, dict) or not r.get('success'):
             failure = {'vmid': vmid, 'name': name, 'error': str((r or {}).get('error') if isinstance(r, dict) else r)[:300]}
             break
-        desk = store.add_desktop(pool, tpl.get('node'), vmid, name, vm_type, state='provisioning')
-        created.append({'id': desk['id'], 'vmid': vmid, 'name': name, 'task': r.get('data')})
+        desk = store.add_desktop(pool, node, vmid, name, vm_type, state='provisioning')
+        created.append({'id': desk['id'], 'vmid': vmid, 'name': name, 'node': node, 'task': r.get('data')})
+        if full and r.get('data'):
+            running[str(r['data'])] = desk['id']
+    if failure and waiting:
+        for did, *_ in waiting:                 # the run stops at a failure: the queued ones are not made
+            store.remove_desktop(did)
+        created = [c for c in created if not c.get('queued')]
+        waiting = []
+    if waiting:
+        from pegaprox.core import ha
+        threading.Thread(target=ha.as_job(_clone_queue, f"desktop clones for pool {pool['id']}"),
+                         args=(pool['cluster_id'], pool['id'], home, template_vmid, vm_type, running, waiting, kw),
+                         daemon=True, name=f"vlab-clone-{pool['id']}").start()
     if created and (cores or memory_mb or disk_gb):
         fresh = store.get_pool(pool['id']) or pool
         pending = dict((fresh.get('settings') or {}).get('clone_spec') or {})
@@ -2790,8 +2904,11 @@ def clone_desktops(pool_id):
         used = set((fresh.get('settings') or {}).get('templates') or [])
         if template_vmid not in used:
             store.set_pool_settings(pool['id'], dict(fresh.get('settings') or {}, templates=sorted(used | {template_vmid})))
+    spread = sorted({c['node'] for c in created})
     log_audit(_user(), 'vlab.desktop.clone',
               f"{len(created)}/{count} from template {template_vmid} into pool '{pool['name']}'"
+              + (f" on {', '.join(spread)}" if len(spread) > 1 else '')
+              + (f", {len(waiting)} queued ({FULL_CLONES_AT_ONCE} full copies at a time)" if waiting else '')
               + (f" - stopped at {failure['vmid']}: {failure['error'][:120]}" if failure else ''), get_client_ip())
     status = 201 if not failure else (207 if created else 502)
     return jsonify({'created': created, 'failed': failure}), status

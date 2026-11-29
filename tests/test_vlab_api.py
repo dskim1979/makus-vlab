@@ -1783,3 +1783,86 @@ def test_client_settings_input_is_checked(env):
                  {'what': 1}, {'min_version': 9}):
         assert admin.put('/api/vlab/admin/client', json=body).status_code == 400, body
 
+
+
+def _shared_cluster(monkeypatch, mgr, shared=True):
+    import pegaprox.api.clusters as core_clusters
+    monkeypatch.setattr(core_clusters, 'cluster_storage_resources',
+                        lambda cid, m: [{'storage': 'san-lvm', 'plugintype': 'lvm', 'node': n, 'shared': 1 if shared else 0}
+                                        for n in ('pve1', 'pve2', 'pve3')])
+    mgr.get_vm_config.return_value = {'success': True, 'config': {'raw': {'scsi0': 'san-lvm:vm-900-disk-0,size=64G'}}}
+    gib = 1024 ** 3
+    mgr.get_node_status.return_value = {
+        'pve1': {'status': 'online', 'mem_total': 128 * gib},
+        'pve2': {'status': 'online', 'mem_total': 128 * gib},
+        'pve3': {'status': 'online', 'mem_total': 64 * gib},
+        'pve4': {'status': 'offline', 'offline': True, 'mem_total': 512 * gib},
+    }
+
+
+def test_clones_on_shared_storage_are_spread_over_the_nodes(cloning, monkeypatch):
+    """A SAN's LVM (shared): the new desktops go to the online nodes with the most memory left, not all
+    to the template's node; the copy still runs where the template is (PVE clones there, target= moves it)."""
+    _, admin, mgr, pool = cloning
+    _shared_cluster(monkeypatch, mgr)
+    r = admin.post(f"/api/vlab/admin/pools/{pool['id']}/clone", json={'template_vmid': 900, 'count': 4, 'name_prefix': 'lab-s'})
+    assert r.status_code == 201, r.get_json()
+    nodes = [c['node'] for c in r.get_json()['created']]
+    assert len(set(nodes)) >= 2 and set(nodes) <= {'pve1', 'pve2', 'pve3'}      # spread, never to the offline pve4
+    calls = mgr.clone_vm.call_args_list
+    assert all(c.args[0] == 'pve1' for c in calls)                         # the template's node clones
+    assert [c.kwargs.get('target_node') for c in calls] == [None if n == 'pve1' else n for n in nodes]
+    assert {d['node'] for d in store.list_desktops(pool['id'])} == set(nodes)
+
+
+def test_clones_on_local_storage_stay_with_the_template(cloning, monkeypatch):
+    _, admin, mgr, pool = cloning
+    _shared_cluster(monkeypatch, mgr, shared=False)
+    r = admin.post(f"/api/vlab/admin/pools/{pool['id']}/clone", json={'template_vmid': 900, 'count': 3, 'name_prefix': 'lab-l'})
+    assert {c['node'] for c in r.get_json()['created']} == {'pve1'}
+    assert all('target_node' not in c.kwargs for c in mgr.clone_vm.call_args_list)
+
+
+def test_full_clones_beyond_the_first_ones_wait_their_turn(cloning, monkeypatch):
+    """Full copies: FULL_CLONES_AT_ONCE start with the request, the rest are listed 'provisioning' and
+    start one by one as the running copies finish."""
+    import pegaprox.api.vlab as v
+    _, admin, mgr, pool = cloning
+    started = []
+    monkeypatch.setattr(v.threading, 'Thread', lambda target, args, **kw: started.append((target, args)) or
+                        type('T', (), {'start': lambda self: None})())
+    mgr.clone_vm.side_effect = lambda *a, **k: {'success': True, 'data': f'UPID:pve1:{a[3]}'}
+    r = admin.post(f"/api/vlab/admin/pools/{pool['id']}/clone",
+                   json={'template_vmid': 900, 'count': 5, 'name_prefix': 'lab-f', 'full': True})
+    assert r.status_code == 201, r.get_json()
+    body = r.get_json()['created']
+    assert [c.get('queued', False) for c in body] == [False, False, True, True, True]
+    assert mgr.clone_vm.call_count == v.FULL_CLONES_AT_ONCE == 2
+    assert len(store.list_desktops(pool['id'])) == 5
+    (target, args), = started
+    # run the queue: each round one copy finishes, so the next one starts
+    done = set()
+    mgr.get_task_status.side_effect = lambda node, upid: ({'status': 'stopped', 'exitstatus': 'OK'} if upid in done
+                                                          else {'status': 'running'})
+    monkeypatch.setattr(v, 'CLONE_POLL', 0)
+    monkeypatch.setattr(v.time, 'sleep', lambda s: done.update(
+        sorted(u for u in args[5])[:1]))                                    # one running copy finishes per round
+    target(*args)
+    assert mgr.clone_vm.call_count == 5 and not args[5] and not args[6]   # all started, none left running or waiting
+
+
+def test_a_failed_queued_clone_takes_the_rest_off(cloning, monkeypatch):
+    import pegaprox.api.vlab as v
+    _, admin, mgr, pool = cloning
+    started = []
+    monkeypatch.setattr(v.threading, 'Thread', lambda target, args, **kw: started.append((target, args)) or
+                        type('T', (), {'start': lambda self: None})())
+    mgr.clone_vm.side_effect = lambda *a, **k: {'success': True, 'data': f'UPID:pve1:{a[3]}'}
+    admin.post(f"/api/vlab/admin/pools/{pool['id']}/clone", json={'template_vmid': 900, 'count': 4, 'name_prefix': 'lab-e', 'full': True})
+    (target, args), = started
+    mgr.get_task_status.side_effect = lambda node, upid: {'status': 'stopped', 'exitstatus': 'storage full'}
+    monkeypatch.setattr(v.time, 'sleep', lambda s: None)
+    target(*args)
+    states = sorted(d['state'] for d in store.list_desktops(pool['id']))
+    assert 'error' in states
+    assert len(store.list_desktops(pool['id'])) == 2                      # the two queued ones were not made
