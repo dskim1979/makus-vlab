@@ -51,7 +51,7 @@ vLAB API (MAKUS) - the only API the vLAB console uses besides /api/auth/*.
   DELETE /api/vlab/admin/terminals/<terminal_id>      remove it                                 vlab.pool.manage
   POST   /api/vlab/terminals/register                 a signed-in client on a known terminal says it is there {mac, name?}  signed in
            (new PCs come in with an enrolment code through the MOAVI Desk Agent: api/vlab_enroll.py)
-  GET    /api/vlab/client/config                      what the Windows client should do (update, protocol)  signed in
+  GET    /api/vlab/client/config                      what the client should do (update for ?os=&arch=&version=, protocol)  signed in
   GET    /api/vlab/admin/client                       the client settings                       admin.settings
   PUT    /api/vlab/admin/client                       {latest_version?, min_version?, download_url?, protocol?}  admin.settings
   POST   /api/vlab/admin/terminals/<terminal_id>/key  a new kiosk key for it (shown once)       vlab.pool.manage
@@ -3585,9 +3585,20 @@ def client_config():
     """For a signed-in MOAVI Desk Client: the update it should offer or require, its protocol
     and the remote-support page (the white label's, else the company's)."""
     from pegaprox.api import frontend_branding as fb
+    from pegaprox.api import vlab_updates as upd
     c = _client_settings()
     support = (fb.resolved(fb.DEFAULT_TENANT) or {}).get('supportUrl') or 'https://support.makussystems.co.kr/'
-    return jsonify({'product': 'MOAVI Desk', **c, 'support_url': support, 'api_version': VLAB_API_VERSION})
+    # the release on offer for this client's OS (vlab_updates: GitHub, pinned or typed in), and
+    # the client counted for the admin's 사용자 클라이언트 table
+    os_name = upd.norm_os(request.args.get('os'), request.headers.get('User-Agent', ''))
+    version = request.args.get('version', '')
+    upd.record_client(_user(), os_name, version)
+    o = upd.offer(os_name, request.args.get('arch', ''), version)
+    return jsonify({'product': 'MOAVI Desk', **c, 'latest_version': o['latest_version'] or c['latest_version'],
+                    'download_url': o['download_url'], 'notes': o['notes'], 'title': o['title'],
+                    'published_at': o['published_at'], 'release_url': o['release_url'], 'download': o['download'],
+                    'update_available': o['update_available'], 'required': o['required'], 'os': os_name,
+                    'support_url': support, 'api_version': VLAB_API_VERSION})
 
 
 @bp.route('/api/vlab/admin/client', methods=['GET'])
