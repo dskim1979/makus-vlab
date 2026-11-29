@@ -137,6 +137,8 @@ def db():
                 cols = {r['name'] for r in d.query('PRAGMA table_info(vlab_maint_items)')}
                 if 'busy_since' not in cols:    # when a VM in use was first put off
                     d.execute('ALTER TABLE vlab_maint_items ADD COLUMN busy_since REAL NOT NULL DEFAULT 0')
+                if 'retry_at' not in cols:      # a VM sent back to the queue starts again no sooner than this
+                    d.execute('ALTER TABLE vlab_maint_items ADD COLUMN retry_at REAL NOT NULL DEFAULT 0')
                 d._vlab_maint = True
     return d
 
@@ -214,6 +216,7 @@ SCAN_PS = _PS_HEAD + r'''try {
 } catch {
   $r.error = $_.Exception.Message
   $r.hresult = '0x{0:X8}' -f $_.Exception.HResult
+  if ($r.error -match 'in progress|already|진행 중') { $r.scan_busy = $true }
 }
 Out-Result
 '''
@@ -580,8 +583,15 @@ def _start_item(run, item, mgr, node, note=''):
     return True
 
 
-def _finish(run, item, res, code=None, detail=None):
+SCAN_RETRY = 300      # a VM whose Defender was already scanning is tried again this much later
+
+
+def _finish(run, item, res, code=None, detail=None, now_ts=None):
     res = res or {}
+    if run['kind'] == 'scan' and res.get('scan_busy'):     # Defender scans already (its own or a schedule)
+        _set_item(item['id'], state='queued', code='SCAN_BUSY', pid=0, started_at=0, retry_at=(now_ts or time.time()) + SCAN_RETRY,
+                  detail=str(res.get('error') or 'a scan is already in progress')[:300])
+        return
     ok = bool(res.get('ok'))
     if code is None:
         code = 'OK' if ok else 'FAILED'
@@ -607,7 +617,7 @@ def _read_result_file(mgr, node, item):
     return parse_result(out) if rc == 0 else None
 
 
-def _poll_item(run, item):
+def _poll_item(run, item, now_ts=None):
     """One look at a running VM: finished (recorded), still running, or lost."""
     mgr = cluster_managers.get(item['cluster_id'])
     node = item['node']
@@ -619,7 +629,7 @@ def _poll_item(run, item):
             return
         res = _read_result_file(mgr, node, item) if mgr else None
         if res is not None:
-            _finish(run, item, res)
+            _finish(run, item, res, now_ts=now_ts)
         else:
             _set_item(item['id'], state='failed', code='LOST', ended_at=time.time(),
                       detail='the guest agent lost the script (VM restarted or agent stopped)')
@@ -631,20 +641,31 @@ def _poll_item(run, item):
             _set_item(item['id'], state='failed', code='NO_RESULT', ended_at=time.time(),
                       detail=f"exit {st.get('exitcode')}: {err}")
             return
-        _finish(run, item, res)
+        _finish(run, item, res, now_ts=now_ts)
         return
     if item['misses']:
         _set_item(item['id'], misses=0)
 
 
-def _stop_item(item, why, code='TIMEOUT'):
-    """Stop a running script (the guest pid is the Windows process id)."""
+CANCEL_SCAN_PS = (
+    r'$m = Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe" -ErrorAction SilentlyContinue'
+    r' | Sort-Object FullName | Select-Object -Last 1; '
+    r'if (-not $m) { $m = Get-Item "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -ErrorAction SilentlyContinue }; '
+    r'if ($m) { & $m.FullName -Cancel | Out-Null }')
+
+
+def _stop_item(item, why, code='TIMEOUT', kind='scan'):
+    """Stop a running script (the guest pid is the Windows process id). Defender runs the scan
+    itself: ending the script leaves it scanning (and the next Start-MpScan refused as 'in
+    progress'), so a scan is cancelled with MpCmdRun -Cancel too."""
     from pegaprox.api.vlab_next import _agent_run
     mgr = cluster_managers.get(item['cluster_id'])
     if mgr:
+        stop = f"Stop-Process -Id {int(item['pid'])} -Force -ErrorAction SilentlyContinue"
+        if kind == 'scan':
+            stop += '; ' + CANCEL_SCAN_PS
         _agent_run(mgr, item['node'], int(item['vmid']), [
-            'powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
-            f"Stop-Process -Id {int(item['pid'])} -Force -ErrorAction SilentlyContinue"], wait=10)
+            'powershell.exe', '-NoProfile', '-NonInteractive', '-Command', stop], wait=20)
     _set_item(item['id'], state='skipped' if code == 'STOPPED' else 'failed', code=code, ended_at=time.time(), detail=why)
 
 
@@ -716,7 +737,7 @@ def maint_tick(now=None):
                     continue
                 if not ha.confirm_step(f"maintenance poll on qemu/{item['vmid']}"):
                     return done
-                _poll_item(run, item)
+                _poll_item(run, item, now_ts)
             items = _items(run['id'])
             over = now_ts >= run['window_end']
             for item in items:
@@ -728,9 +749,9 @@ def maint_tick(now=None):
                     if not ha.confirm_step(f"maintenance stop on qemu/{item['vmid']}"):
                         return done
                     if run['stop'] and not over and not too_long:
-                        _stop_item(item, 'stopped by an admin', 'STOPPED')
+                        _stop_item(item, 'stopped by an admin', 'STOPPED', run['kind'])
                     else:
-                        _stop_item(item, 'stopped at the end of the window' if over else 'ran too long')
+                        _stop_item(item, 'stopped at the end of the window' if over else 'ran too long', 'TIMEOUT', run['kind'])
             if over or run['stop']:
                 code = 'WINDOW_END' if over else 'STOPPED'
                 for item in items:
@@ -739,7 +760,7 @@ def maint_tick(now=None):
                     if over and item['code'] == 'BUSY':     # in use until the end: skipped as in use
                         _set_item(item['id'], state='skipped', code='BUSY', ended_at=now_ts,
                                   detail=item['detail'].replace(' - put off', '') + ' until the end of the window')
-                    elif over and item['code'] in WAIT_FOR:
+                    elif over and item['code'] in WAIT_FOR + ('SCAN_BUSY',):
                         _set_item(item['id'], state='skipped', code=item['code'], ended_at=now_ts, detail=item['detail'])
                     else:
                         _set_item(item['id'], state='skipped', code=code, ended_at=now_ts,
@@ -750,7 +771,7 @@ def maint_tick(now=None):
             for item in items:
                 if over or run['stop'] or len(running) >= int(s.get('max_total') or 1):
                     break
-                if item['state'] != 'queued':
+                if item['state'] != 'queued' or float(item.get('retry_at') or 0) > now_ts:
                     continue
                 mgr, node, why = _check_vm(item)
                 if why in WAIT_FOR:          # the engine just started, an agent still starting: again next round

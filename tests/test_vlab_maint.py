@@ -363,7 +363,26 @@ def test_run_now_and_stop(mt):
     d = _detail(mt, run_id)                                             # the running scan is stopped too
     assert {i['vmid']: (i['state'], i['code']) for i in d['items']} == {113: ('skipped', 'STOPPED'), 119: ('skipped', 'STOPPED')}
     assert d['run']['state'] == 'done'
-    assert any('Stop-Process' in c[-1] for v, c in g.commands if v == 113)
+    assert any('Stop-Process' in c[-1] and 'MpCmdRun' in c[-1] and '-Cancel' in c[-1] for v, c in g.commands if v == 113)
+
+
+def test_a_defender_already_scanning_puts_the_vm_back_in_the_queue(mt):
+    g = mt['g']
+    _job(mt, max_total=1, max_per_node=2)
+    day = datetime.combine(datetime.now().date(), datetime.min.time())
+    at = day + timedelta(hours=2, minutes=1)
+    _tick(mt, at)
+    g.finish(113, ok=False, scan_busy=True, error='이 장치에서 검사가 이미 진행 중입니다.')
+    _tick(mt, at)
+    run_id = mt['admin'].get('/api/vlab/admin/maintenance').get_json()['runs'][0]['id']
+    by = {i['vmid']: i for i in _detail(mt, run_id)['items']}
+    assert by[113]['state'] == 'queued' and by[113]['code'] == 'SCAN_BUSY'
+    assert g.running() == [119]                                         # the next one goes meanwhile
+    g.finish(119)
+    _tick(mt, at + timedelta(minutes=1))
+    assert g.running() == []                                            # 113 not before its retry time
+    _tick(mt, at + timedelta(minutes=6))
+    assert g.running() == [113]
 
 
 def test_stop_leaves_an_update_install_to_finish(mt):
