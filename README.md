@@ -174,9 +174,12 @@ vGPU 는 NVIDIA vGPU 호스트 드라이버와 라이선스 서버(DLS/CLS)가 �
 
 MOAVI Desk 은 GNU Affero General Public License v3.0([LICENSE](LICENSE))으로 배포합니다.
 
-이 엔진은 오픈소스 프로젝트 **PegaProx**(© 2025-2026 PegaProx Team, AGPL-3.0)를 바탕으로 (주)매커스시스템즈가
-수정·확장한 버전입니다. AGPL-3.0 제7조(b)에 따른 저작자 표시는 [NOTICE](NOTICE) 에 있으며, 제품 화면의
-"Powered by PegaProx" 표시와 저작권 고지는 라이선스상 지우거나 가릴 수 없습니다.
+MOAVI Desk 는 (주)매커스시스템즈가 만든 VDI 플랫폼입니다. 데스크톱 풀 · 접속 · 자동 로그인 · 게이트웨이 · 네트워크 격리 ·
+내장 디렉터리 · 가속 카드 · 예약 같은 VDI 기능(`pegaprox/vlab/`, `pegaprox/api/vlab*.py`)과 관리 콘솔 · 사용자 작업 공간 ·
+전용 클라이언트는 모두 새로 만들었습니다. 엔진 안의 **Proxmox 클러스터 관리 부분**(노드 · VM 관리, 고가용성, 백업 연동,
+예전 관리 화면 `web/`)은 오픈소스 프로젝트 **PegaProx**(© 2025-2026 PegaProx Team, AGPL-3.0)를 바탕으로 합니다.
+AGPL-3.0 제7조(b)에 따른 저작자 표시는 [NOTICE](NOTICE) 에 있으며, 제품 화면의 "Powered by PegaProx" 표시와
+저작권 고지는 라이선스상 지우거나 가릴 수 없습니다.
 네트워크로 서비스하는 경우 제13조에 따라 사용자에게 소스 코드를 제공해야 합니다.
 
 Proxmox 는 Proxmox Server Solutions GmbH 의 상표이며, NVIDIA·AMD·Intel·Xilinx 는 각 회사의 상표입니다.
