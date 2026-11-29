@@ -463,16 +463,77 @@ def create_run(job, trigger='schedule', who='system', window_end=None, key=None)
 PORTAL_SESSION_TRUST = 4 * 3600   # without a guest agent answer, a portal session this young counts as in use
 
 
-def _busy(item):
-    """Who is on the desktop: '' when nobody. The guest agent's signed-in users (console and RDP,
-    a disconnected session too - its work is open) decide; a portal session row alone does not, as
-    an .rdp connect whose client never reports its end leaves its row open for good. Only when the
-    agent cannot tell does a recent open portal session count."""
+# The Windows sessions that are Active (someone at the screen or on a live RDP connection), by name;
+# a disconnected session (state 4) or the sign-in screen is not. WTS API: no locale in the answer.
+ACTIVE_PS = r"""$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class MoaviWts {
+  [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode)] static extern bool WTSEnumerateSessionsW(IntPtr h, int r, int v, out IntPtr p, out int c);
+  [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode)] static extern bool WTSQuerySessionInformationW(IntPtr h, int s, int cls, out IntPtr b, out int n);
+  [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr p);
+  [StructLayout(LayoutKind.Sequential)] struct SI { public int Id; public IntPtr Name; public int State; }
+  public static string Active() {
+    IntPtr p; int c; var o = new StringBuilder();
+    if (!WTSEnumerateSessionsW(IntPtr.Zero, 0, 1, out p, out c)) return "?";
+    int sz = Marshal.SizeOf(typeof(SI));
+    for (int i = 0; i < c; i++) {
+      var s = (SI)Marshal.PtrToStructure(new IntPtr(p.ToInt64() + i * sz), typeof(SI));
+      if (s.State != 0) continue;
+      IntPtr b; int n;
+      if (WTSQuerySessionInformationW(IntPtr.Zero, s.Id, 5, out b, out n)) {
+        var u = Marshal.PtrToStringUni(b); WTSFreeMemory(b);
+        if (!String.IsNullOrEmpty(u)) o.Append(u).Append(';');
+      }
+    }
+    WTSFreeMemory(p); return o.ToString();
+  }
+}
+'@
+'active=' + [MoaviWts]::Active()
+"""
+
+
+def _active_users(item, node):
+    """Names with an Active Windows session, [] when none, None when it cannot be told."""
+    from pegaprox.api.vlab_next import _agent_run
+    mgr = cluster_managers.get(item['cluster_id'])
+    if not mgr:
+        return None
+    enc = base64.b64encode(ACTIVE_PS.encode('utf-16-le')).decode()
+    try:
+        rc, out, _err, _e = _agent_run(mgr, node, int(item['vmid']), ['powershell.exe', '-NoProfile', '-NonInteractive',
+                                       '-ExecutionPolicy', 'Bypass', '-EncodedCommand', enc], wait=30)
+    except Exception:
+        return None
+    for line in str(out or '').splitlines():
+        if line.startswith('active=') and rc == 0:
+            v = line[len('active='):].strip()
+            return None if v == '?' else sorted({x for x in v.split(';') if x})
+    return None
+
+
+def _busy(item, node=None):
+    """Who is using the desktop: '' when nobody.
+
+    With `node` (before a VM starts): someone in an Active Windows session - at the screen or on a
+    live RDP connection. A disconnected session (the client closed, the sign-in left behind) is not
+    use: a scan or an update install runs beside it. Without it (before a restart): anyone signed in,
+    disconnected too, as a restart would end their open work. The guest agent decides; a portal
+    session row alone does not (an .rdp connect whose client never reports its end leaves it open
+    for good). Only when the agent cannot tell does a portal session under 4 hours old count."""
     live = core._vm_states(item['cluster_id']).get(int(item['vmid']))
     desk = store.get_desktop(item['desktop_id']) if item['desktop_id'] else store.desktop_for_vm(item['cluster_id'], item['vmid'])
     probe = dict(desk) if desk else {'cluster_id': item['cluster_id'], 'vmid': item['vmid'], 'node': item['node'], 'vm_type': 'qemu'}
     users = core._signed_in(probe, live)
     if users is not None:
+        if not users:
+            return ''
+        if node is None:
+            return ', '.join(sorted({str(u['user']) for u in users}))[:100]
+        active = _active_users(item, node)
+        if active is not None:
+            return ', '.join(active)[:100]
         return ', '.join(sorted({str(u['user']) for u in users}))[:100]
     if not desk:
         return ''
@@ -688,7 +749,7 @@ def maint_tick(now=None):
                 if per_node.get((item['cluster_id'], node), 0) >= int(s.get('max_per_node') or 1):
                     done['waiting'] += 1
                     continue
-                who = _busy(item)
+                who = _busy(item, node)
                 if who:
                     if s.get('busy') == 'skip':
                         _set_item(item['id'], state='skipped', code='BUSY', detail=f'signed in: {who}', ended_at=now_ts)

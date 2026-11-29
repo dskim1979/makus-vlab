@@ -35,6 +35,7 @@ class Guest:
         self.lost = set()
         self.users = {}           # vmid -> signed-in user names (get-users)
         self.no_users = set()     # vmids whose agent does not answer get-users
+        self.disconnected = set() # vmids whose signed-in users are all disconnected (WTS state 4)
         mgr._api_get.side_effect = self.get
         mgr._api_post.side_effect = self.post
 
@@ -47,6 +48,10 @@ class Guest:
         cmd = data['command']
         pid = 1000 + len(self.commands)
         self.commands.append((vmid, cmd))
+        if '-EncodedCommand' in cmd and 'MoaviWts' in base64.b64decode(cmd[-1]).decode('utf-16-le'):
+            active = [] if vmid in self.disconnected else self.users.get(vmid, [])
+            self.exited[pid] = {'exitcode': 0, 'out-data': 'active=' + ''.join(u + ';' for u in active)}
+            return _Resp({'pid': pid})
         if '-EncodedCommand' in cmd:
             self.started.append(vmid)
             self.pids[pid] = vmid
@@ -246,6 +251,23 @@ def test_a_desktop_in_use_until_the_end_is_skipped_as_in_use(mt):
     assert d['run']['state'] == 'done'
     assert d['items'][0]['state'] == 'skipped' and d['items'][0]['code'] == 'BUSY' and 'alice' in d['items'][0]['detail']
     assert g.started == []
+
+
+def test_a_disconnected_session_does_not_hold_a_vm_back(mt):
+    """'test' left signed in on a closed RDP connection: the scan runs; a restart still waits for them."""
+    g = mt['g']
+    g.users[113] = ['test']
+    g.disconnected.add(113)
+    _job(mt, targets=[{'cluster_id': CID, 'vmid': 113}], restart='idle')
+    at = datetime.combine(datetime.now().date(), datetime.min.time()) + timedelta(hours=2, minutes=1)
+    _tick(mt, at)
+    assert g.running() == [113]
+    g.finish(113, reboot=True)
+    _tick(mt, at)
+    assert 'restarts' not in g.results                                  # signed in (disconnected): no restart
+    g.users[113] = []
+    _tick(mt, at)
+    assert g.results['restarts'] == [113]
 
 
 def test_a_portal_session_left_open_does_not_block_when_nobody_is_signed_in(mt):
