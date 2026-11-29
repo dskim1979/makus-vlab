@@ -33,6 +33,8 @@ class Guest:
         self.results = {}
         self.linux = {121}
         self.lost = set()
+        self.users = {}           # vmid -> signed-in user names (get-users)
+        self.no_users = set()     # vmids whose agent does not answer get-users
         mgr._api_get.side_effect = self.get
         mgr._api_post.side_effect = self.post
 
@@ -63,10 +65,14 @@ class Guest:
             return json.dumps(self.results[vmid])
         return ''
 
-    def get(self, url, params=None):
+    def get(self, url, params=None, **_kw):
         vmid = self._vmid(url)
         if url.endswith('/agent/get-osinfo'):
             return _Resp({'result': {'id': 'linux' if vmid in self.linux else 'mswindows'}})
+        if url.endswith('/agent/get-users'):
+            if vmid in self.no_users:
+                return _Resp(None, 500, 'command not supported')
+            return _Resp({'result': [{'user': u, 'login-time': 1.0} for u in self.users.get(vmid, [])]})
         if url.endswith('/agent/exec-status'):
             if vmid in self.lost and params['pid'] in self.pids:      # the script's pid is gone
                 return _Resp(None, 500, 'no such pid')
@@ -115,6 +121,8 @@ def _job(mt, **kw):
 
 
 def _tick(mt, at=None):
+    from pegaprox.api import vlab as core
+    core._signed_in_cache.clear()
     with mt['api'].app.app_context():
         return m.maint_tick(at)
 
@@ -200,26 +208,41 @@ def test_the_node_limit_counts_every_job_and_the_total_limit_the_job(mt):
 
 def test_a_desktop_in_use_is_put_off_or_skipped(mt):
     g = mt['g']
-    store.start_session('alice', mt['desks'][113], 'rdp', '10.0.0.1')
+    g.users[113] = ['alice']
     job = _job(mt, max_total=2, max_per_node=2)
     at = datetime.combine(datetime.now().date(), datetime.min.time()) + timedelta(hours=2, minutes=1)
     _tick(mt, at)
     assert g.running() == [119]                                         # 113 put off, the next one went
     run_id = mt['admin'].get('/api/vlab/admin/maintenance').get_json()['runs'][0]['id']
     item = {i['vmid']: i for i in _detail(mt, run_id)['items']}[113]
-    assert item['state'] == 'queued' and item['code'] == 'BUSY' and item['deferrals'] == 1
-    for s in store.open_sessions():
-        store.close_session(s['id'])
+    assert item['state'] == 'queued' and item['code'] == 'BUSY' and item['deferrals'] == 1 and 'alice' in item['detail']
+    g.users[113] = []
     _tick(mt, at)
     assert sorted(g.running()) == [113, 119]
     # skip: a new job's run marks it skipped at once
-    store.start_session('alice', mt['desks'][120], 'rdp', '10.0.0.1')
+    g.users[120] = ['bob']
     j2 = _job(mt, name='skip', targets=[{'cluster_id': CID, 'vmid': 120}], busy='skip')
     _tick(mt, at)
     runs = mt['admin'].get('/api/vlab/admin/maintenance').get_json()['runs']
     r2 = [r for r in runs if r['job_id'] == j2['id']][0]
     assert _detail(mt, r2['id'])['items'][0]['code'] == 'BUSY' and _states(mt, r2['id']) == {120: 'skipped'}
     assert job['id']
+
+
+def test_a_portal_session_left_open_does_not_block_when_nobody_is_signed_in(mt):
+    """An .rdp connect whose client never reports its end leaves its session row open; the guest
+    agent says nobody is on the desktop, so it runs. Without an agent answer a recent row still counts."""
+    g = mt['g']
+    store.start_session('alice', mt['desks'][113], 'rdp', '10.0.0.1')
+    store.start_session('alice', mt['desks'][119], 'rdp', '10.0.0.1')
+    g.no_users.add(119)
+    _job(mt, max_total=2, max_per_node=2)
+    at = datetime.combine(datetime.now().date(), datetime.min.time()) + timedelta(hours=2, minutes=1)
+    _tick(mt, at)
+    assert g.running() == [113]                                         # 119: no answer, a fresh portal session
+    store.db().execute("UPDATE vlab_sessions SET started_at = '2026-01-01T00:00:00+00:00'")
+    _tick(mt, at)
+    assert sorted(g.running()) == [113, 119]                            # an old row alone does not count
 
 
 def test_the_window_end_skips_the_rest_and_stops_a_scan(mt):
@@ -241,12 +264,11 @@ def test_restart_when_nobody_is_on_it_waits_for_the_session_to_end(mt):
     at = datetime.combine(datetime.now().date(), datetime.min.time()) + timedelta(hours=2, minutes=1)
     _tick(mt, at)
     assert 'Microsoft.Update.Session' in g.scripts[113] and 'PSWindowsUpdate' not in g.scripts[113]
-    store.start_session('alice', mt['desks'][113], 'rdp', '10.0.0.1')
+    g.users[113] = ['alice']
     g.finish(113, found=3, installed=3, method='com', reboot=True)
     _tick(mt, at)
     assert 'restarts' not in g.results                                  # someone is on it
-    for s in store.open_sessions():
-        store.close_session(s['id'])
+    g.users[113] = []
     assert _tick(mt, at)['restarted'] == 1 and g.results['restarts'] == [113]
     assert _tick(mt, at)['restarted'] == 0
     run_id = mt['admin'].get('/api/vlab/admin/maintenance').get_json()['runs'][0]['id']

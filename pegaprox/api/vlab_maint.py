@@ -457,13 +457,27 @@ def create_run(job, trigger='schedule', who='system', window_end=None, key=None)
 
 # --- one round ----------------------------------------------------------------------------------
 
+PORTAL_SESSION_TRUST = 4 * 3600   # without a guest agent answer, a portal session this young counts as in use
+
+
 def _busy(item):
-    """Someone is connected to the desktop (an open portal session)."""
-    did = item['desktop_id']
-    if not did:
-        desk = store.desktop_for_vm(item['cluster_id'], item['vmid'])
-        did = desk['id'] if desk else ''
-    return bool(did) and any(s.get('desktop_id') == did for s in store.open_sessions())
+    """Who is on the desktop: '' when nobody. The guest agent's signed-in users (console and RDP,
+    a disconnected session too - its work is open) decide; a portal session row alone does not, as
+    an .rdp connect whose client never reports its end leaves its row open for good. Only when the
+    agent cannot tell does a recent open portal session count."""
+    live = core._vm_states(item['cluster_id']).get(int(item['vmid']))
+    desk = store.get_desktop(item['desktop_id']) if item['desktop_id'] else store.desktop_for_vm(item['cluster_id'], item['vmid'])
+    probe = dict(desk) if desk else {'cluster_id': item['cluster_id'], 'vmid': item['vmid'], 'node': item['node'], 'vm_type': 'qemu'}
+    users = core._signed_in(probe, live)
+    if users is not None:
+        return ', '.join(sorted({str(u['user']) for u in users}))[:100]
+    if not desk:
+        return ''
+    from pegaprox.api.vlab_next import _age
+    for sess in store.open_sessions():
+        if sess.get('desktop_id') == desk['id'] and _age(sess.get('started_at')) < PORTAL_SESSION_TRUST:
+            return sess.get('username') or 'portal session'
+    return ''
 
 
 def _check_vm(item):
@@ -666,12 +680,13 @@ def maint_tick(now=None):
                 if per_node.get((item['cluster_id'], node), 0) >= int(s.get('max_per_node') or 1):
                     done['waiting'] += 1
                     continue
-                if _busy(item):
+                who = _busy(item)
+                if who:
                     if s.get('busy') == 'skip':
-                        _set_item(item['id'], state='skipped', code='BUSY', detail='someone is connected', ended_at=now_ts)
+                        _set_item(item['id'], state='skipped', code='BUSY', detail=f'signed in: {who}', ended_at=now_ts)
                         done['skipped'] += 1
                     else:
-                        _set_item(item['id'], code='BUSY', detail='someone is connected: put off',
+                        _set_item(item['id'], code='BUSY', detail=f'signed in: {who} - put off',
                                   deferrals=int(item['deferrals']) + 1)
                         done['waiting'] += 1
                     continue
