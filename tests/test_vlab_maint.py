@@ -262,9 +262,13 @@ def test_a_disconnected_session_does_not_hold_a_vm_back(mt):
     at = datetime.combine(datetime.now().date(), datetime.min.time()) + timedelta(hours=2, minutes=1)
     _tick(mt, at)
     assert g.running() == [113]
+    run_id = mt['admin'].get('/api/vlab/admin/maintenance').get_json()['runs'][0]['id']
+    assert _detail(mt, run_id)['items'][0]['detail'] == 'disconnected: test'
     g.finish(113, reboot=True)
     _tick(mt, at)
     assert 'restarts' not in g.results                                  # signed in (disconnected): no restart
+    item = _detail(mt, run_id)['items'][0]
+    assert item['code'] == 'RESTART_WAIT' and item['reboot_required']
     g.users[113] = []
     _tick(mt, at)
     assert g.results['restarts'] == [113]
@@ -356,8 +360,21 @@ def test_run_now_and_stop(mt):
     assert g.running() == [113]
     assert mt['admin'].post(f'/api/vlab/admin/maintenance/runs/{run_id}/stop').status_code == 200
     _tick(mt)
+    d = _detail(mt, run_id)                                             # the running scan is stopped too
+    assert {i['vmid']: (i['state'], i['code']) for i in d['items']} == {113: ('skipped', 'STOPPED'), 119: ('skipped', 'STOPPED')}
+    assert d['run']['state'] == 'done'
+    assert any('Stop-Process' in c[-1] for v, c in g.commands if v == 113)
+
+
+def test_stop_leaves_an_update_install_to_finish(mt):
+    g = mt['g']
+    job = _job(mt, kind='update')
+    run_id = mt['admin'].post(f"/api/vlab/admin/maintenance/jobs/{job['id']}/run").get_json()['run']['id']
+    _tick(mt)
+    mt['admin'].post(f'/api/vlab/admin/maintenance/runs/{run_id}/stop')
+    _tick(mt)
     assert _states(mt, run_id) == {113: 'running', 119: 'skipped'}
-    g.finish(113)
+    g.finish(113, found=1, installed=1)
     _tick(mt)
     assert _detail(mt, run_id)['run']['state'] == 'done'
 

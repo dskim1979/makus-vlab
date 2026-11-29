@@ -569,14 +569,14 @@ WHY = {'NO_CLUSTER': 'cluster not connected', 'NO_VM': 'VM not found', 'NOT_RUNN
        'NO_AGENT': 'guest agent does not answer', 'NOT_WINDOWS': 'not a Windows VM'}
 
 
-def _start_item(run, item, mgr, node):
+def _start_item(run, item, mgr, node, note=''):
     pid, err = _agent_start(mgr, node, int(item['vmid']), script_for(run['kind'], run['scan_type'], item['id']))
     if not pid:
         from pegaprox.api.vlab_next import agent_exec_disabled
         _set_item(item['id'], state='failed', code='AGENT_EXEC_DISABLED' if agent_exec_disabled(err) else 'START_FAILED',
                   detail=err[:300], ended_at=time.time(), node=node)
         return False
-    _set_item(item['id'], state='running', code='', detail='', pid=pid, node=node, started_at=time.time(), misses=0)
+    _set_item(item['id'], state='running', code='', detail=note, pid=pid, node=node, started_at=time.time(), misses=0)
     return True
 
 
@@ -637,7 +637,7 @@ def _poll_item(run, item):
         _set_item(item['id'], misses=0)
 
 
-def _stop_item(item, why):
+def _stop_item(item, why, code='TIMEOUT'):
     """Stop a running script (the guest pid is the Windows process id)."""
     from pegaprox.api.vlab_next import _agent_run
     mgr = cluster_managers.get(item['cluster_id'])
@@ -645,7 +645,7 @@ def _stop_item(item, why):
         _agent_run(mgr, item['node'], int(item['vmid']), [
             'powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
             f"Stop-Process -Id {int(item['pid'])} -Force -ErrorAction SilentlyContinue"], wait=10)
-    _set_item(item['id'], state='failed', code='TIMEOUT', ended_at=time.time(), detail=why)
+    _set_item(item['id'], state='skipped' if code == 'STOPPED' else 'failed', code=code, ended_at=time.time(), detail=why)
 
 
 def _restart_vm(item, delay):
@@ -656,7 +656,7 @@ def _restart_vm(item, delay):
     rc, _o, _e, err = _agent_run(mgr, item['node'], int(item['vmid']), [
         'shutdown.exe', '/r', '/t', str(int(delay)), '/c', 'MOAVI Desk: restart after maintenance'], wait=10)
     if rc == 0:
-        _set_item(item['id'], rebooted=1)
+        _set_item(item['id'], rebooted=1, code='OK')
         log_audit('system', 'vlab.maint.restart', f"'{item['name']}' (qemu/{item['vmid']}) restarted after maintenance", '')
         return True
     return False
@@ -682,8 +682,12 @@ def _restart_due(now_ts):
         pol = (json.loads(item.pop('rs') or '{}')).get('restart', 'never')
         if pol == 'now':
             out.append((item, RESTART_DELAY_NOW))
-        elif pol == 'idle' and not _busy(item):
-            out.append((item, 15))
+        elif pol == 'idle':
+            who = _busy(item)
+            if not who:
+                out.append((item, 15))
+            elif item['code'] != 'RESTART_WAIT':     # a disconnected user's open work: restart needed, waiting
+                _set_item(item['id'], code='RESTART_WAIT')
     return out
 
 
@@ -719,10 +723,14 @@ def maint_tick(now=None):
                 if item['state'] != 'running':
                     continue
                 too_long = now_ts - float(item['started_at'] or now_ts) > ITEM_MAX
-                if (over and run['kind'] == 'scan') or too_long:
+                halt = run['kind'] == 'scan' and (over or run['stop'])   # an update install is left to finish
+                if halt or too_long:
                     if not ha.confirm_step(f"maintenance stop on qemu/{item['vmid']}"):
                         return done
-                    _stop_item(item, 'stopped at the end of the window' if over else 'ran too long')
+                    if run['stop'] and not over and not too_long:
+                        _stop_item(item, 'stopped by an admin', 'STOPPED')
+                    else:
+                        _stop_item(item, 'stopped at the end of the window' if over else 'ran too long')
             if over or run['stop']:
                 code = 'WINDOW_END' if over else 'STOPPED'
                 for item in items:
@@ -766,9 +774,11 @@ def maint_tick(now=None):
                                   deferrals=int(item['deferrals']) + 1, busy_since=item['busy_since'] or now_ts)
                         done['waiting'] += 1
                     continue
+                left = _busy(item)                       # signed in but not active: a disconnected session
+                note = f'disconnected: {left}' if left else ''
                 if not ha.confirm_step(f"maintenance {run['kind']} on qemu/{item['vmid']}"):
                     return done
-                if _start_item(run, item, mgr, node):
+                if _start_item(run, item, mgr, node, note):
                     running.append(item)
                     per_node[(item['cluster_id'], node)] = per_node.get((item['cluster_id'], node), 0) + 1
                     done['started'] += 1
