@@ -469,6 +469,8 @@ EXITS = {
     ('pegaprox/api/settings.py', 'perform_pegaprox_update', 'http-direct'): (5, 'external'),
     ('pegaprox/api/settings.py', 'get_pegaprox_changelog', 'http-direct'): (1, 'external'),
     ('pegaprox/background/alerts.py', 'check_update_available_alert', 'http-direct'): (1, 'external'),
+    # MOAVI Desk: the newest engine / console / client releases (GitHub's API, read only)
+    ('pegaprox/api/vlab_updates.py', '_fetch', 'http-direct'): (1, 'external'),
     ('pegaprox/background/site_recovery.py', '_fire_webhook', 'http-direct'): (1, 'external'),
     # MOAVI Desk licence seats: `lmutil lmstat -a` against a FlexLM server outside the clusters (reads only)
     ('pegaprox/vlab/license_usage.py', 'run_lmutil', 'subprocess'): (1, 'external'),
@@ -542,8 +544,9 @@ def test_the_inventory_counts_what_the_report_says():
     #  stdio bridge, an external http; the RD gateway container check, a socket read)
     # (+2 since: 네트워크 분리' node check, an exec on a client from a guarded factory; its segment
     #  reachability probe, a socket read)
-    assert sum(n for n, _v in EXITS.values()) == 271 and len(EXITS) == 166
-    assert len({(f, q) for f, q, _k in EXITS}) == 151
+    # (+1 since: the release check's GitHub API read, an external http)
+    assert sum(n for n, _v in EXITS.values()) == 272 and len(EXITS) == 167
+    assert len({(f, q) for f, q, _k in EXITS}) == 152
     assert by['guard'] == 46 and by['client'] == 88
 
 
@@ -754,6 +757,8 @@ AUTOMATIONS = {
     ('pegaprox/api/vlab_logon.py', 'start_install_thread'): (1, 'confirm'),
     # MOAVI Desk: 유지 관리 작업 - Windows Update / Defender scans over the guest agent, a few at a time
     ('pegaprox/api/vlab_maint.py', 'start_maint_thread'): (1, 'confirm'),
+    # MOAVI Desk: releases read from GitHub once a day (GitHub and the server settings, no cluster)
+    ('pegaprox/api/vlab_updates.py', 'start_update_thread'): (1, 'read'),
     ('pegaprox/api/clusters.py', 'trigger_balance_now'): (1, 'confirm'),
     ('pegaprox/api/clusters.py', 'install_self_fence_agent'): (1, 'job'),
     ('pegaprox/api/clusters.py', 'uninstall_self_fence_agent'): (1, 'job'),
