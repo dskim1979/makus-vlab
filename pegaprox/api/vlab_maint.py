@@ -134,6 +134,9 @@ def db():
             if not getattr(d, '_vlab_maint', False):
                 for stmt in _SCHEMA:
                     d.execute(stmt)
+                cols = {r['name'] for r in d.query('PRAGMA table_info(vlab_maint_items)')}
+                if 'busy_since' not in cols:    # when a VM in use was first put off
+                    d.execute('ALTER TABLE vlab_maint_items ADD COLUMN busy_since REAL NOT NULL DEFAULT 0')
                 d._vlab_maint = True
     return d
 
@@ -661,7 +664,12 @@ def maint_tick(now=None):
             if over or run['stop']:
                 code = 'WINDOW_END' if over else 'STOPPED'
                 for item in items:
-                    if item['state'] == 'queued':
+                    if item['state'] != 'queued':
+                        continue
+                    if over and item['code'] == 'BUSY':     # in use until the end: skipped as in use
+                        _set_item(item['id'], state='skipped', code='BUSY', ended_at=now_ts,
+                                  detail=item['detail'].replace(' - put off', '') + ' until the end of the window')
+                    else:
                         _set_item(item['id'], state='skipped', code=code, ended_at=now_ts,
                                   detail=item['detail'] or ('the window ended' if over else 'stopped by an admin'))
             items = _items(run['id'])
@@ -687,7 +695,7 @@ def maint_tick(now=None):
                         done['skipped'] += 1
                     else:
                         _set_item(item['id'], code='BUSY', detail=f'signed in: {who} - put off',
-                                  deferrals=int(item['deferrals']) + 1)
+                                  deferrals=int(item['deferrals']) + 1, busy_since=item['busy_since'] or now_ts)
                         done['waiting'] += 1
                     continue
                 if not ha.confirm_step(f"maintenance {run['kind']} on qemu/{item['vmid']}"):
@@ -818,7 +826,7 @@ def _item_view(i):
                            'deferrals', 'result')}
     v['reboot_required'] = bool(i['reboot_required'])
     v['rebooted'] = bool(i['rebooted'])
-    for k in ('started_at', 'ended_at'):
+    for k in ('started_at', 'ended_at', 'busy_since'):
         v[k] = datetime.fromtimestamp(i[k]).isoformat(timespec='seconds') if i[k] else ''
     return v
 

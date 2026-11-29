@@ -216,6 +216,7 @@ def test_a_desktop_in_use_is_put_off_or_skipped(mt):
     run_id = mt['admin'].get('/api/vlab/admin/maintenance').get_json()['runs'][0]['id']
     item = {i['vmid']: i for i in _detail(mt, run_id)['items']}[113]
     assert item['state'] == 'queued' and item['code'] == 'BUSY' and item['deferrals'] == 1 and 'alice' in item['detail']
+    assert item['busy_since'] == at.isoformat(timespec='seconds')
     g.users[113] = []
     _tick(mt, at)
     assert sorted(g.running()) == [113, 119]
@@ -227,6 +228,24 @@ def test_a_desktop_in_use_is_put_off_or_skipped(mt):
     r2 = [r for r in runs if r['job_id'] == j2['id']][0]
     assert _detail(mt, r2['id'])['items'][0]['code'] == 'BUSY' and _states(mt, r2['id']) == {120: 'skipped'}
     assert job['id']
+
+
+def test_a_desktop_in_use_until_the_end_is_skipped_as_in_use(mt):
+    g = mt['g']
+    g.users[113] = ['alice']
+    _job(mt, targets=[{'cluster_id': CID, 'vmid': 113}])
+    day = datetime.combine(datetime.now().date(), datetime.min.time())
+    _tick(mt, day + timedelta(hours=2, minutes=1))
+    first = day + timedelta(hours=2, minutes=1)
+    _tick(mt, day + timedelta(hours=3))
+    run_id = mt['admin'].get('/api/vlab/admin/maintenance').get_json()['runs'][0]['id']
+    item = _detail(mt, run_id)['items'][0]
+    assert item['busy_since'] == first.isoformat(timespec='seconds') and item['deferrals'] == 2   # since the first time
+    _tick(mt, day + timedelta(hours=5, minutes=1))
+    d = _detail(mt, run_id)
+    assert d['run']['state'] == 'done'
+    assert d['items'][0]['state'] == 'skipped' and d['items'][0]['code'] == 'BUSY' and 'alice' in d['items'][0]['detail']
+    assert g.started == []
 
 
 def test_a_portal_session_left_open_does_not_block_when_nobody_is_signed_in(mt):
