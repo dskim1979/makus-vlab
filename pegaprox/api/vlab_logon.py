@@ -622,6 +622,17 @@ def install_round(limit=AUTO_PER_ROUND):
                 logon_ca.record_install(desk['id'], desk['vmid'], MODULE_VERSION, 'skipped', why, 'not a Windows desktop')
                 done['skipped'] += 1
                 continue
+            from pegaprox.api import vlab_agentwatch
+            if why == 'NO_AGENT' and vlab_agentwatch.silent(desk) == 'gave_up':
+                prev = logon_ca.install_of(desk['id']) or {}
+                if prev.get('state') != 'installed':
+                    logon_ca.record_install(desk['id'], desk['vmid'], prev.get('version') or MODULE_VERSION, 'failed',
+                                            'AGENT_DOWN', vlab_agentwatch.AGENT_DOWN_TEXT, int(prev.get('attempts') or 0),
+                                            time.time() + RETRY_MAX)
+                done['failed'] += 1
+                continue
+            if not why:
+                vlab_agentwatch.answered(desk)
             if why:
                 prev = logon_ca.install_of(desk['id']) or {}
                 if prev.get('state') != 'installed':
