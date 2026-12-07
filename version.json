@@ -118,6 +118,7 @@
     "pegaprox/api/vlab_next.py",
     "pegaprox/api/vlab_support.py",
     "pegaprox/api/vlab_accel.py",
+    "pegaprox/api/vlab_agentwatch.py",
     "pegaprox/api/vlab_features.py",
     "pegaprox/api/vlab_ops_notices.py",
     "pegaprox/api/vlab_builds.py",

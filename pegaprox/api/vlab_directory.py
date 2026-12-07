@@ -361,21 +361,16 @@ def autojoin_round(limit=AUTO_PER_ROUND):
             continue
         off = r['code'] == 'NOT_RUNNING'
         from pegaprox.api import vlab_agentwatch
-        if r['code'] == 'NO_AGENT':
-            # a hung agent on a running desktop: one clean restart (vlab_agentwatch), and the tries are not
-            # spent meanwhile; still silent after that restart: stop with the reason on the desktop
-            if vlab_agentwatch.silent(desk) == 'gave_up':
-                directory.record_join(desk['id'], 'failed', 'AGENT_DOWN', vlab_agentwatch.AGENT_DOWN_TEXT,
-                                      r.get('computer') or '', r.get('domain') or '', r.get('os') or '')
-                directory.autojoin_done(desk['id'])
-                done['failed'] += 1
-                continue
-            directory.record_join(desk['id'], 'pending', r['code'], r['detail'] or 'waiting for the desktop',
+        # a hung agent on a running desktop: one clean restart (vlab_agentwatch, well within the tries below);
+        # still silent after that restart: stop with the reason on the desktop
+        if r['code'] == 'NO_AGENT' and vlab_agentwatch.silent(desk) == 'gave_up':
+            directory.record_join(desk['id'], 'failed', 'AGENT_DOWN', vlab_agentwatch.AGENT_DOWN_TEXT,
                                   r.get('computer') or '', r.get('domain') or '', r.get('os') or '')
-            directory.autojoin_later(desk['id'], row['attempts'], 120)
-            done['waiting'] += 1
+            directory.autojoin_done(desk['id'])
+            done['failed'] += 1
             continue
-        vlab_agentwatch.answered(desk)
+        if r['code'] != 'NO_AGENT':
+            vlab_agentwatch.answered(desk)
         attempts = row['attempts'] + (0 if off else 1)
         if attempts >= directory.AUTO_MAX_ATTEMPTS or (off and _age_days(row['since']) > directory.AUTO_WAIT_DAYS):
             directory.record_join(desk['id'], 'failed', 'GAVE_UP' if not off else 'NOT_RUNNING',
