@@ -694,8 +694,10 @@ SYSPREP_WINDOWS = (
 # --- 일반화해서 템플릿으로: a copy of a Windows VM made by hand, generalised on the cluster -----------------
 # Run in the copy (its network cut) until it says 'ready': BitLocker off (sysprep refuses an encrypted
 # disk; Windows is kept from turning it on again), out of the domain locally (the AD computer account is
-# left alone - the copy is never on the network), then the answer file sysprep /oobe uses.
-# Says 'decrypting <pct>', 'left-domain' (restart, then again), 'ready' or 'failed <why>'.
+# left alone - the copy is never on the network);
+# then the profiles of directory accounts are removed (the VM's own local accounts stay) and the answer file
+# sysprep /oobe uses is written. Says 'decrypting <pct>', 'left-domain' (restart, then again),
+# 'ready <removed profiles>' or 'failed <why>'.
 _BL_KEY = r'HKLM:\SYSTEM\CurrentControlSet\Control\BitLocker'
 
 
@@ -716,9 +718,14 @@ def generalize_prepare(language='ko-KR'):
         "    if ($r.ReturnValue -ne 0) { throw ('leaving the domain failed (' + $r.ReturnValue + ')') }",
         "    $null = Invoke-CimMethod -InputObject (Get-CimInstance Win32_ComputerSystem) -MethodName JoinDomainOrWorkgroup -Arguments @{ Name = 'WORKGROUP' }",
         "    'left-domain'; exit 0 }",
+        # the profiles of directory accounts (people who used this VM) do not go into every clone; the VM's own
+        # local accounts stay
+        "  $own = (Get-LocalUser | Select-Object -First 1).SID.AccountDomainSid.Value; $gone = @()",
+        "  foreach ($p in @(Get-CimInstance Win32_UserProfile | Where-Object { -not $_.Special -and $_.SID -like 'S-1-5-21-*' -and $_.SID -notlike ($own + '-*') })) {",
+        "    try { $n = Split-Path $p.LocalPath -Leaf; Remove-CimInstance -InputObject $p -ErrorAction Stop; $gone += $n } catch { } }",
         f"  New-Item -ItemType Directory -Force -Path '{WIN_DIR}' | Out-Null",
         f"  [IO.File]::WriteAllBytes('{WIN_DIR}\\oobe.xml', [Convert]::FromBase64String('{oobe}'))",
-        "  'ready'",
+        "  'ready ' + ($gone -join ', ')",
         "} catch { 'failed ' + $_.Exception.Message }",
         'exit 0']) + '\n'
 

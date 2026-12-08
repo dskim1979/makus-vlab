@@ -254,6 +254,9 @@ def start_generalize(cluster_id, vmid):
         return _bad('VM not found', 404)
     if vm.get('template'):
         return _bad('This is a template already', 409, 'IS_TEMPLATE')
+    if vm.get('status') != 'stopped':
+        # a copy of a running Windows is a copy of a pulled plug (and its TPM state may not copy at all)
+        return _bad('Shut the VM down first: a running VM is not copied', 409, 'RUNNING')
     data = _body()
     name = str(data.get('name') or f"{vm.get('name') or f'vm-{vmid}'}-tpl")[:63]
     storage = str(data.get('storage') or '')
@@ -622,6 +625,23 @@ def _set_links(node, vmid, down):
         node.run(f'qm set {int(vmid)} --{k} {shlex.quote(",".join(parts))}', f'{k} link', quiet=True)
 
 
+PASSTHROUGH = re.compile(r'(hostpci|usb)\d+')
+
+
+def _take_passthrough(node, vmid):
+    """The copy starts without the VM's passed-through PCI / USB devices (another VM may hold them);
+    they go back before it becomes a template."""
+    kept = {k: v for k, v in _config(node, vmid).items() if PASSTHROUGH.fullmatch(k) and (k.startswith('hostpci') or 'host=' in v)}
+    if kept:
+        node.run(f"qm set {int(vmid)} --delete {','.join(sorted(kept))}", 'passthrough off', quiet=True)
+    return kept
+
+
+def _give_passthrough(node, vmid, kept):
+    for k, v in sorted(kept.items()):
+        node.run(f'qm set {int(vmid)} --{k} {shlex.quote(v)}', f'{k} back', quiet=True)
+
+
 def _ps(argv_script):
     return ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', argv_script]
 
@@ -642,6 +662,8 @@ def _wait_agent(bid, mgr, opts, vmid, minutes=GEN_AGENT_MIN):
 def _generalize(bid, mgr, node, opts):
     src = int(opts['source_vmid'])
     cfg = _config(node, src)
+    if _vm_status(node, src) != 'stopped':
+        raise BuildError(f'qemu/{src} is running: shut it down first', 'RUNNING')
     if not str(cfg.get('ostype', '')).startswith('win'):
         raise BuildError(f"qemu/{src} is not a Windows VM (ostype {cfg.get('ostype') or '-'}): only Windows is generalised here", 'NOT_WINDOWS')
     if not str(cfg.get('agent', '')).split(',')[0].strip().startswith(('1', 'enabled=1')):
@@ -652,6 +674,9 @@ def _generalize(bid, mgr, node, opts):
     target = f" --storage {shlex.quote(opts['storage'])}" if opts.get('storage') else ''
     node.run(f"qm clone {src} {v} --full 1 --name {shlex.quote(opts['name'])}{target}", 'qm clone', timeout=6 * 3600)
     _set_links(node, v, True)
+    kept = _take_passthrough(node, v)
+    if kept:
+        _update(bid, log=f"devices passed through ({', '.join(sorted(kept))}) are off in the copy until it is a template")
     _step(bid, 'start', 30, f'VMID {v}: started with its network cut')
     node.run(f'qm start {v}', 'qm start')
     _wait_agent(bid, mgr, opts, v)
@@ -665,7 +690,10 @@ def _generalize(bid, mgr, node, opts):
         said = said[0].strip()
         if rc is None or failure:
             raise BuildError(f'the guest agent did not run the preparation: {failure or "no answer"}', 'NO_AGENT')
-        if said == 'ready':
+        if said.startswith('ready'):
+            gone_profiles = said[5:].strip()
+            if gone_profiles:
+                _update(bid, log=f'profiles of other accounts removed from the copy: {gone_profiles}')
             break
         if said.startswith('failed'):
             raise BuildError(f'inside the copy: {said[6:].strip()}', 'GUEST_FAILED')
@@ -706,6 +734,7 @@ def _generalize(bid, mgr, node, opts):
                 raise BuildError('sysprep stopped without shutting Windows down'
                                  + (f': {why}' if why else ' (see C:\\Windows\\System32\\Sysprep\\Panther\\setuperr.log in the copy)'), 'SYSPREP')
     _set_links(node, v, False)
+    _give_passthrough(node, v, kept)
     _step(bid, 'template', 96)
     node.run(f'qm template {v}', 'qm template')
     _update(bid, status='completed', step='done', progress=100, finished_at=now(), result={'template_vmid': v},
