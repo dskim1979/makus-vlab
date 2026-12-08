@@ -252,6 +252,10 @@ def start_generalize(cluster_id, vmid):
     vm = core._vm_states(cluster_id).get(vmid)
     if not vm or vm.get('type') != 'qemu':
         return _bad('VM not found', 404)
+    from pegaprox.api.vms import _require_vm_access
+    denied = _require_vm_access(cluster_id, vmid, 'vm.template', 'qemu')   # per-VM ACLs, as 템플릿으로 만들기
+    if denied:
+        return denied
     if vm.get('template'):
         return _bad('This is a template already', 409, 'IS_TEMPLATE')
     if vm.get('status') != 'stopped':
