@@ -213,6 +213,21 @@ def test_the_name_of_another_joined_desktop_or_outside_our_ou_is_not_removed(env
     assert r['code'] == 'NAME_TAKEN' and 'outside' in r['detail'] and directory.computer_account('MD-301')
 
 
+def test_a_deleted_desktop_holds_no_name(env):
+    """MD-116 on 192.168.0.55: the join row of a deleted desktop (MD-116, 11-27) blocked the cleanup."""
+    admin, g, pool, (d1, d2) = _setup(env)
+    dc = env[3]
+    _computer(dc, 'MD-300')
+    directory.record_join('desk_gone', 'joined', 'OK', '', 'MD-300', 'moavi.lan', 'windows')
+    g.up = True
+    g.queue = [NOT_JOINED]
+    r = admin.post(f"/api/vlab/admin/desktops/{d1['id']}/domain-join", json={}).get_json()['join']
+    assert r['state'] == 'joined' and directory.computer_account('MD-300') == ''
+    directory.record_join(d2['id'], 'joined', 'OK', '', 'MD-301', 'moavi.lan', 'windows')
+    store.remove_desktop(d2['id'])                       # its join row goes with it
+    assert directory.join_of(d2['id']) is None
+
+
 def test_a_joined_desktop_is_not_asked_about_its_name_and_a_broken_channel_is_said(env):
     admin, g, pool, (d1, d2) = _setup(env)
     dc = env[3]

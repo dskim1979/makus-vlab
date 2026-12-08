@@ -1119,9 +1119,11 @@ def free_computer_name(name, desktop_id):
     Users cannot take the domain group (MD-116 on 192.168.0.55). Such an account is removed when it
     is in OU=Desktops and no other desktop is joined as that name; else NAME_TAKEN. Returns the DN
     removed or ''."""
+    from pegaprox.vlab import store
     c = config()
     others = [d for d, r in joins().items() if d != desktop_id and r.get('state') == 'joined'
-              and (r.get('computer') or '').lower() == name.lower()]
+              and (r.get('computer') or '').lower() == name.lower()
+              and store.get_desktop(d)]   # a row of a deleted desktop holds no name
     with session() as conn:
         found = _search(conn, c['base_dn'], f'(&(objectClass=computer)(sAMAccountName={_esc(name)}$))', ['sAMAccountName'])
         if not found:

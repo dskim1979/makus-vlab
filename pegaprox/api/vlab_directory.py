@@ -398,7 +398,7 @@ def requeue_unconfirmed():
             look_after_restart(did, 0)
             n += 1
     if n:
-        logging.info(f'[VLAB] automatic domain join: {n} joined desktop(s) looked at again after their restart')
+        logging.warning(f'[VLAB] automatic domain join: {n} joined desktop(s) looked at again after their restart')
     return n
 
 
