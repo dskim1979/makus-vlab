@@ -307,6 +307,22 @@ def import_from_dir(path=None):
         return None, str(e)[:200]
 
 
+def dir_ca_differs(path=None):
+    """True when the DC's CA (ca.pem in ca_dir) is not the engine's: the KDC then refuses every user
+    certificate. False when either is missing."""
+    from cryptography import x509
+    r = _ca_row()
+    p = os.path.join(path or ca_dir(), 'ca.pem')
+    if not r or not os.path.isfile(p):
+        return False
+    try:
+        with open(p, 'rb') as f:
+            theirs = x509.load_pem_x509_certificate(f.read())
+        return theirs != x509.load_pem_x509_certificate(r['cert_pem'].encode())
+    except (OSError, ValueError):
+        return False
+
+
 def _ca_key():
     from cryptography.hazmat.primitives import serialization
     from pegaprox.core.db import get_db
@@ -556,6 +572,9 @@ def startup_import():
         info, why = import_from_dir()
         if info and why is None:
             logging.info(f"[VLAB] desktop sign-in CA: {info['subject']} ({info['source']})")
+        if info and dir_ca_differs():
+            logging.warning('[VLAB] the bundled DC trusts another sign-in CA than the engine '
+                            f"({os.path.join(ca_dir(), 'ca.pem')}): certificate sign-in fails until they are the same")
     except Exception as e:
         logging.warning(f"[VLAB] desktop sign-in CA not imported: {str(e)[:200]}")
 

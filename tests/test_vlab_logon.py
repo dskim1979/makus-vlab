@@ -229,6 +229,11 @@ def test_import_from_the_dc_files(sso, tmp_path, monkeypatch):
     info, why = logon_ca.import_from_dir()
     assert why is None and info['source'].startswith('file:')
     assert (tmp_path / 'ca.key').read_text() == kpem                 # read only
+    assert logon_ca.dir_ca_differs() is False
+    (tmp_path / 'ca.pem').write_text(_ca()[2])                       # the DC made another CA
+    assert logon_ca.dir_ca_differs() is True
+    (tmp_path / 'ca.pem').unlink()
+    assert logon_ca.dir_ca_differs() is False
 
 
 # --- who gets one ------------------------------------------------------------------------------
