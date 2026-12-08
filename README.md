@@ -5,7 +5,7 @@
 <h3 align="center">일반 업무 · 대학교 실습실 · 연구소 · FPGA/AI 연구실을 위한 가상 데스크톱(VDI) 플랫폼</h3>
 
 <p align="center">
-  <a href="https://github.com/dskim1979/makus-vlab/releases/latest"><img alt="Version" src="https://img.shields.io/badge/version-1.4.1-blue"></a>
+  <a href="https://github.com/dskim1979/makus-vlab/releases/latest"><img alt="Version" src="https://img.shields.io/badge/version-1.5.0-blue"></a>
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-1559d6"></a>
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-1559d6">
   <img alt="Proxmox VE" src="https://img.shields.io/badge/Proxmox%20VE-8.x-1559d6">
@@ -18,7 +18,7 @@
 **MOAVI Desk** 은 Proxmox VE 위에서 동작하는 VDI 플랫폼입니다. 연구원·개발자·교육생·직원에게 데스크톱을 나눠 주고,
 GPU·vGPU·FPGA 가속 카드를 필요한 만큼 빌려 쓰게 합니다. 이 저장소는 vLAB 의 **엔진(API 서버)** 입니다.
 관리 콘솔과 사용자 작업 공간은 [makus-vlab-console](https://github.com/dskim1979/makus-vlab-console), 전용 클라이언트는 [moavi-desk](https://github.com/dskim1979/moavi-desk) ([v1.1.15](https://github.com/dskim1979/moavi-desk/releases/latest): Windows · macOS · Android, RDP 를 자체 창으로, 인증서 경고 없이 접속(게이트웨이 인증서는 처음 한 번만 신뢰), 실패 이유 안내, 업데이트 알림 · 설치) 입니다.
-엔진과 콘솔은 같은 버전 번호를 씁니다(지금 **1.4.1**). 바뀐 내용은 [릴리스](https://github.com/dskim1979/makus-vlab/releases)에 있습니다.
+엔진과 콘솔은 같은 버전 번호를 씁니다(지금 **1.5.0**). 바뀐 내용은 [릴리스](https://github.com/dskim1979/makus-vlab/releases)에 있습니다.
 
 <p align="center"><img src="docs/images/portal.png" alt="사용자 작업 공간" width="900"></p>
 
@@ -68,12 +68,12 @@ GPU·vGPU·FPGA 가속 카드를 필요한 만큼 빌려 쓰게 합니다. 이 �
 | 릴리스 업데이트 | 하루 한 번 GitHub에서 엔진 · 콘솔 · 전용 클라이언트의 최신 릴리스(노트 · OS별 설치 파일)를 읽어, 관리 콘솔 설정 > 업데이트 · 정보 창, 웹 포털, 전용 클라이언트에 새 버전을 알림. 폐쇄망은 직접 입력 · 버전 고정, 사용자 클라이언트 버전 분포와 최소 버전(`api/vlab_updates.py`) |
 | VM 관리 | VM 만들기(ISO · Windows 11은 UEFI/TPM 자동), ISO 업로드 · URL로 받기, 설정 · 디스크 · 네트워크 변경, 스냅샷, 노드 이동, 템플릿 변환, 삭제, 관리자 화면 열기(감사 기록) — 모두 VM별 권한(ACL) 검사 |
 | 풀 권한 | 사용자 · 부서(하위 포함) · AD/LDAP 그룹 단위 이용 권한, 권한이 있으면 포털에서 직접 받기(전용 · 초기화 · 빌드 팜) |
-| 초기화 · 이미지 | 기준 스냅숏 자동 생성, 데스크톱·풀 단위 초기화(접속 중인 데스크톱은 건너뜀), 골든 이미지 버전 · 배포, 새 버전으로 일괄 교체(할당 · 권한 이전), **템플릿 만들기**(일반 업무 · 연구원 · GPU · NPU · FPGA 무인 설치, Windows 6시간 · Linux 4시간 제한, 설치 화면 보기, `desktpl.py`) |
+| 초기화 · 이미지 | 기준 스냅숏 자동 생성, 데스크톱·풀 단위 초기화(접속 중인 데스크톱은 건너뜀), 골든 이미지 버전 · 배포, 새 버전으로 일괄 교체(할당 · 권한 이전), **템플릿 만들기**(일반 업무 · 연구원 · GPU · NPU · FPGA 무인 설치, Windows 6시간 · Linux 4시간 제한, 설치 화면 보기, `desktpl.py`), **일반화해서 템플릿으로**(손으로 설정한 Windows VM을 복사 · sysprep 일반화 · 템플릿, 원본은 그대로) |
 | 접속 | RDP 우선(새 풀 기본: RDP · SPICE · 브라우저, `.rdp`는 H.264 · UDP를 mstsc가 고름, Windows는 첫 RDP 접속 때 원격 데스크톱 · 방화벽 · AVC444 · UDP를 게스트 에이전트로 설정, Linux는 xrdp가 3389에 있을 때만 — 없으면 NO_RDP로 SPICE · VNC), 브라우저(noVNC), SPICE(`.vv`), RDP 파일(`.rdp`, 게스트 에이전트로 주소 조회), 브라우저 RDP(Guacamole · guacamole-auth-json 서명 링크), 공유 풀 접속 라우팅(가장 덜 붐비는 데스크톱 · 최대 접속), 접속 기록, 사용자 전원 제어 |
 | 보안 게이트웨이 | 풀마다 두 경로 중 하나: **녹화 방식**(번들 Warpgate — 브라우저 RDP · SSH, RDP 파일, 세션 녹화, 1회용 티켓)과 **장치 연결 방식**(번들 RD 게이트웨이 rdpgw, 콘솔 443 `/remoteDesktopGateway/` — 내 PC 드라이브 · 프린터 · USB, 5분 1회용 토큰, 녹화 없음). 비밀번호는 저장 · 전달하지 않음(`pegaprox/vlab/warpgate.py`, `rdpgw.py`) |
 | 외부 데스크톱 | Guacamole 등록과 포트 확인(내장 Guacamole 자동 등록), 가상화하지 않는 실제 PC를 사용자에게 배정 |
 | 네트워크 | **격리**: 풀마다 Proxmox 방화벽, MOAVI 게이트웨이만 들어옴, 같은 풀 통신 · 추가 포트 · 나가는 통신(`netiso.py`). **분리**: Proxmox SDN VLAN · VXLAN 세그먼트와 IPAM, 노드 점검, 브리지로 NIC 고르기(`netseg.py`). **구성도**: 노드 브리지(물리) → VLAN · 분리 망(논리) → 풀(열린 포트) → 데스크톱(NIC · VLAN 태그 · IP · 노드)의 연결, 점검 결과(심각한 것부터), 풀 간 통신 표, 풀별 규칙(다른 풀 지정 · 차단 — 마이크로 세그먼트, `api/vlab_netmap.py`) |
-| Windows 자동 로그인 | Moavi Logon: 포털 로그인 → RDP → 바로 바탕 화면(두 번째 비밀번호 없음). 모듈은 데스크톱에 스스로 설치, 도메인 조인 때 LSA 보호를 끄고 재시작(`logon_ca.py`, `logon_agent/`). 클라이언트가 데스크톱을 고를 때 미리 준비하고, 다시 골라도 아직 유효하면 그대로 씀 |
+| Windows 자동 로그인 | Moavi Logon: 포털 로그인 → RDP → 바로 바탕 화면(두 번째 비밀번호 없음). 모듈은 데스크톱에 스스로 설치, 도메인 조인 때 LSA 보호를 끄고 재시작(`logon_ca.py`, `logon_agent/`). 클라이언트가 데스크톱을 고를 때 미리 준비하고, 다시 골라도 아직 유효하면 그대로 씀. 내장 디렉터리 계정만 대상이며 CA · KDC 인증서 · NTAuth는 DC가 스스로 준비(30년, 갱신 없음) |
 | RDP 접속 준비 | 데스크톱 안 단계(RDP 튜닝 · 장치 정책 · NLA · 자동 로그인 · 인증서 읽기)는 동시에, 한 번 한 것은 엔진 재시작 뒤에도 기억(`vlab/rdp_done.py`). 장치 연결 방식 · 직접 접속의 응답에 데스크톱 RDP 인증서의 SHA-256(`rdp_cert`)을 실어, 전용 클라이언트가 인증서 경고 없이 엽니다 |
 | GPU·vGPU | GPU 재고, NVIDIA vGPU 프로필, PCI 리소스 매핑, 풀 단위 GPU 정책(전체 GPU / vGPU), 머신 종류에 맞춘 슬롯(q35가 아니면 pcie=1 빼기), 카드 · 패스스루 점검(i440fx · SeaBIOS BAR · 벌루닝 · 자동 시작 · HA · AMD GPU 리셋 · vGPU 라이선스 · 같은 매핑 두 번), 카드가 있으면 메모리 포함 스냅샷 거부 |
 | FPGA | AMD Xilinx·Intel FPGA 카드 인식, 카드 대여·연장·반납·자동 반납, 보드 LAB(JTAG USB 연결, 또는 네트워크 JTAG — Xilinx hw_server · XVC · Intel Quartus jtagd를 host:port로 공유해 VM 설정 변경 없이 대여, RDP · Warpgate · SPICE 어느 화면 프로토콜에서나 사용([docs/board-lab-network-jtag.md](docs/board-lab-network-jtag.md)) · 대여 기간 · 자동 분리, Platform Cable USB II 펌웨어 전 ID 경고), Alveo 점검(PF0/PF1 기능 하나만 넘김 · 리셋 때 xclbin 지워짐), 빌드 작업 큐(빈 빌드 VM에서 차례로 실행), 카드별 사용 보고서(CSV) |
