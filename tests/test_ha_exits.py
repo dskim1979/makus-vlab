@@ -740,6 +740,7 @@ AUTOMATIONS = {
     ('pegaprox/vlab/loans.py', 'start_loan_thread'): (1, 'confirm'),
     # MOAVI Desk: 템플릿 만들기 - an admin's build that runs on after the request (qm create, install, template)
     ('pegaprox/api/vlab_desktpl.py', 'start_build'): (1, 'job'),
+    ('pegaprox/api/vlab_desktpl.py', 'start_generalize'): (1, 'job'),
     # MOAVI Desk: full clones of a pool beyond the first ones, started as the running copies finish
     ('pegaprox/api/vlab.py', 'clone_desktops'): (1, 'job'),
     # MOAVI Desk: Warpgate first-start connect and the removal of a gone desktop's targets
