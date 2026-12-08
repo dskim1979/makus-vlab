@@ -12,6 +12,10 @@ has the catalog and the texts).
         iso_storage?}                                  -> 202 {build, admin_password (Windows: shown once)}   vlab.pool.manage
   GET  /api/vlab/admin/desktop-templates/builds/<id>              one build with its log                vlab.pool.view
   POST /api/vlab/admin/desktop-templates/builds/<id>/cancel       stop after the current step; the VM stays   vlab.pool.manage
+  POST /api/vlab/admin/clusters/<cid>/vms/<vmid>/generalize       {name?, storage?} -> 202 {build}               vlab.pool.manage
+       일반화해서 템플릿으로: a Windows VM set up by hand (never generalised) becomes a template - a full
+       copy (the VM itself is not touched), its network cut, BitLocker off, out of the domain, sysprep, template.
+       It shows among the builds (preset 'generalize').
 
 Linux: like pegaprox/api/templates_lib.py - download the cloud image on the node, qm create /
 importdisk - plus a NoCloud CD (user-data + meta-data, volume cidata, made on the node with genisoimage on
@@ -70,6 +74,9 @@ NODE = re.compile(r'^[a-zA-Z][a-zA-Z0-9.\-]{0,62}$')
 STORAGE = re.compile(r'^[A-Za-z][A-Za-z0-9_.\-]{0,99}$')
 BRIDGE = re.compile(r'^[A-Za-z][A-Za-z0-9_.\-]{0,15}$')
 POLL = 30                      # seconds between looks into the building guest
+PVE_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9.\-]{0,62}$')
+GEN_PRESET = 'generalize'
+GEN_AGENT_MIN, GEN_DECRYPT_HOURS, GEN_SYSPREP_MIN = 20, 4, 45
 LINUX_HOURS, WINDOWS_HOURS, VIVADO_HOURS = 4, 6, 8   # a slow cluster took just over 3 h for a Windows install (2026-11-28)
 
 _lock = threading.Lock()
@@ -231,6 +238,49 @@ def start_build(cluster_id, preset_id):
         body['admin_password'] = password
         body['admin_user'] = desktpl.WIN_ADMIN
     return jsonify(body), 202
+
+
+@bp.route('/api/vlab/admin/clusters/<cluster_id>/vms/<int:vmid>/generalize', methods=['POST'])
+@require_auth(perms=['vlab.pool.manage'])
+def start_generalize(cluster_id, vmid):
+    """일반화해서 템플릿으로: a full copy of this Windows VM, generalised (sysprep) and made a template."""
+    mgr = cluster_managers.get(cluster_id)
+    if not mgr or not core._can_reach(cluster_id):
+        return _bad('Cluster not found', 404)
+    if not getattr(mgr, 'is_connected', False):
+        return _bad('Cluster not connected', 503)
+    vm = core._vm_states(cluster_id).get(vmid)
+    if not vm or vm.get('type') != 'qemu':
+        return _bad('VM not found', 404)
+    if vm.get('template'):
+        return _bad('This is a template already', 409, 'IS_TEMPLATE')
+    data = _body()
+    name = str(data.get('name') or f"{vm.get('name') or f'vm-{vmid}'}-tpl")[:63]
+    storage = str(data.get('storage') or '')
+    if not PVE_NAME.fullmatch(name):
+        return _bad('name: letters, digits, dots and dashes')
+    if storage and not STORAGE.fullmatch(storage):
+        return _bad('storage: the storage for the copy')
+    for b in list_builds(100):
+        if b['preset'] == GEN_PRESET and b['status'] in ('queued', 'running') and b['cluster_id'] == cluster_id \
+                and int(b['options'].get('source_vmid') or 0) == vmid:
+            return _bad('This VM is being generalised already', 409, 'BUSY')
+    node = vm.get('node') or ''
+    opts = {'preset': GEN_PRESET, 'name': name, 'node': node, 'storage': storage, 'source_vmid': vmid,
+            'source_name': vm.get('name') or '', 'language': 'ko-KR'}
+    bid = f'dtb_{uuid.uuid4().hex[:12]}'
+    t = now()
+    db().execute('INSERT INTO vlab_desktpl_builds (id, cluster_id, node, preset, name, vmid, options, created_by, created_at, updated_at) '
+                 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                 (bid, cluster_id, node, GEN_PRESET, name, 0, json.dumps(opts), core._user(), t, t))
+    with _lock:
+        _live.add(bid)
+    from pegaprox.core import ha
+    threading.Thread(target=ha.as_job(_run_generalize, f'generalise {bid}'), args=(bid, cluster_id, opts), daemon=True,
+                     name=f'desktpl-{bid}').start()
+    log_audit(core._user(), 'vlab.desktpl.generalize',
+              f"qemu/{vmid} '{opts['source_name']}': a generalised copy '{name}' becomes a template", get_client_ip())
+    return jsonify({'build': get_build(bid)}), 202
 
 
 # --- the build ----------------------------------------------------------------------------------
@@ -521,3 +571,142 @@ def _build_windows(bid, mgr, node, cluster_id, opts, vmid, password):
     node.run(f'qm template {v}', 'qm template')
     _update(bid, status='completed', step='done', progress=100, finished_at=now(), result={'template_vmid': v},
             log=f"template '{opts['name']}' (VMID {v}) ready - make a pool from it under 데스크톱 풀")
+
+
+# --- 일반화해서 템플릿으로 ------------------------------------------------------------------------
+
+def _run_generalize(bid, cluster_id, opts):
+    node = None
+    try:
+        mgr = cluster_managers.get(cluster_id)
+        if not mgr:
+            raise BuildError('Cluster not connected')
+        _update(bid, status='running', step='prepare', progress=2,
+                log=f"generalise qemu/{opts['source_vmid']} '{opts['source_name']}' into a template '{opts['name']}'")
+        node = _Node(mgr, opts['node'], bid)
+        _generalize(bid, mgr, node, opts)
+    except Cancelled:
+        _update(bid, status='cancelled', finished_at=now(), log='cancelled - the copy is kept for a look (its network cut); delete it when done')
+    except BuildError as e:
+        logging.warning(f'[VLAB] generalise {bid} failed: {e}')
+        _update(bid, status='failed', error=str(e)[:500], finished_at=now(), log=f'FAILED: {e} - the copy is kept (its network cut); the VM itself is unchanged')
+    except Exception as e:
+        logging.exception(f'[VLAB] generalise {bid} failed')
+        _update(bid, status='failed', error=str(e)[:500], finished_at=now(), log=f'FAILED: {e}')
+    finally:
+        if node:
+            node.close()
+        with _lock:
+            _live.discard(bid)
+
+
+def _config(node, vmid):
+    out = node.run(f'qm config {int(vmid)}', 'qm config', quiet=True)
+    cfg = {}
+    for line in out.splitlines():
+        if ':' in line and not line.startswith(' '):
+            k, v = line.split(':', 1)
+            cfg[k.strip()] = v.strip()
+    return cfg
+
+
+def _set_links(node, vmid, down):
+    """link_down on every network card of the copy (it never meets the network while it still is
+    the original: same name, same domain account), or back off once it is generalised."""
+    for k, v in _config(node, vmid).items():
+        if not re.fullmatch(r'net\d+', k):
+            continue
+        parts = [p for p in v.split(',') if p and not p.startswith('link_down=')]
+        if down:
+            parts.append('link_down=1')
+        node.run(f'qm set {int(vmid)} --{k} {shlex.quote(",".join(parts))}', f'{k} link', quiet=True)
+
+
+def _ps(argv_script):
+    return ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', argv_script]
+
+
+def _wait_agent(bid, mgr, opts, vmid, minutes=GEN_AGENT_MIN):
+    end = time.monotonic() + minutes * 60
+    while time.monotonic() < end:
+        if _cancelled(bid):
+            raise Cancelled()
+        rc, _out, _err, failure = _agent(mgr, opts, vmid, ['cmd.exe', '/c', 'echo ok'], wait=20)
+        if rc == 0 and not failure:
+            return
+        time.sleep(15)
+    raise BuildError(f'no answer from the QEMU guest agent in the copy within {minutes} min '
+                     '(the guest agent must be installed and running in the VM)', 'NO_AGENT')
+
+
+def _generalize(bid, mgr, node, opts):
+    src = int(opts['source_vmid'])
+    cfg = _config(node, src)
+    if not str(cfg.get('ostype', '')).startswith('win'):
+        raise BuildError(f"qemu/{src} is not a Windows VM (ostype {cfg.get('ostype') or '-'}): only Windows is generalised here", 'NOT_WINDOWS')
+    if not str(cfg.get('agent', '')).split(',')[0].strip().startswith(('1', 'enabled=1')):
+        raise BuildError(f'qemu/{src} has the QEMU guest agent off (agent: 1 in its options)', 'NO_AGENT')
+    _step(bid, 'copy', 5, f'full copy of qemu/{src} (the VM itself is not changed)')
+    v = int(node.run('pvesh get /cluster/nextid', 'next VMID', quiet=True).strip().strip('"'))
+    _update(bid, vmid=v)
+    target = f" --storage {shlex.quote(opts['storage'])}" if opts.get('storage') else ''
+    node.run(f"qm clone {src} {v} --full 1 --name {shlex.quote(opts['name'])}{target}", 'qm clone', timeout=6 * 3600)
+    _set_links(node, v, True)
+    _step(bid, 'start', 30, f'VMID {v}: started with its network cut')
+    node.run(f'qm start {v}', 'qm start')
+    _wait_agent(bid, mgr, opts, v)
+    left = 0
+    end = time.monotonic() + GEN_DECRYPT_HOURS * 3600
+    while True:
+        if _cancelled(bid):
+            raise Cancelled()
+        rc, out, err, failure = _agent(mgr, opts, v, _ps(desktpl.generalize_prepare(opts.get('language') or 'ko-KR')), wait=120)
+        said = (out or '').strip().splitlines()[-1:] or ['']
+        said = said[0].strip()
+        if rc is None or failure:
+            raise BuildError(f'the guest agent did not run the preparation: {failure or "no answer"}', 'NO_AGENT')
+        if said == 'ready':
+            break
+        if said.startswith('failed'):
+            raise BuildError(f'inside the copy: {said[6:].strip()}', 'GUEST_FAILED')
+        if said.startswith('decrypting'):
+            _update(bid, step='bitlocker', progress=40, log=f'BitLocker: decrypting ({said[10:].strip()}% still encrypted)')
+            if time.monotonic() > end:
+                raise BuildError(f'BitLocker still decrypting after {GEN_DECRYPT_HOURS} h', 'BITLOCKER')
+            time.sleep(POLL * 2)
+            continue
+        if said == 'left-domain':
+            left += 1
+            if left > 1:
+                raise BuildError('still in the domain after leaving it and a restart', 'DOMAIN')
+            _step(bid, 'domain', 50, 'left the domain (locally; the AD computer account is kept) - restarting')
+            node.run(f'qm reboot {v} --timeout 600', 'qm reboot', timeout=900)
+            _wait_agent(bid, mgr, opts, v)
+            continue
+        raise BuildError(f'unexpected answer from the copy: {(said or err or "")[:200]}', 'GUEST_FAILED')
+    _step(bid, 'sysprep', 70, 'generalising (sysprep) and shutting down')
+    _agent(mgr, opts, v, _ps(desktpl.SYSPREP_WINDOWS), wait=120)
+    began = time.monotonic()
+    end, gone, seen = began + GEN_SYSPREP_MIN * 60, 0, False
+    while _vm_status(node, v) != 'stopped':
+        if _cancelled(bid):
+            raise Cancelled()
+        if time.monotonic() > end:
+            raise BuildError(f'the copy did not shut down within {GEN_SYSPREP_MIN} min after sysprep', 'NO_SHUTDOWN')
+        time.sleep(20)
+        rc, out, _err, failure = _agent(mgr, opts, v, _ps(desktpl.SYSPREP_CHECK), wait=20)
+        lines = (out or '').strip().splitlines()
+        if rc is not None and not failure and lines and lines[0].strip() == 'running':
+            seen, gone = True, 0
+        elif rc is not None and not failure and lines and lines[0].strip() == 'gone':
+            gone += 1
+            # sysprep came and went (or never came: the app clean-up before it takes a while) and Windows is still up
+            if gone >= 3 and (seen or time.monotonic() - began > 600) and _vm_status(node, v) != 'stopped':
+                why = ' | '.join(x.strip() for x in lines[1:] if x.strip())[-400:]
+                raise BuildError('sysprep stopped without shutting Windows down'
+                                 + (f': {why}' if why else ' (see C:\\Windows\\System32\\Sysprep\\Panther\\setuperr.log in the copy)'), 'SYSPREP')
+    _set_links(node, v, False)
+    _step(bid, 'template', 96)
+    node.run(f'qm template {v}', 'qm template')
+    _update(bid, status='completed', step='done', progress=100, finished_at=now(), result={'template_vmid': v},
+            log=f"template '{opts['name']}' (VMID {v}) ready - pick it as the template of a pool under 데스크톱 풀")

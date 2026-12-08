@@ -691,6 +691,43 @@ SYSPREP_WINDOWS = (
     f"'/unattend:{WIN_DIR}\\oobe.xml'; 'sysprep started'")
 
 
+# --- 일반화해서 템플릿으로: a copy of a Windows VM made by hand, generalised on the cluster -----------------
+# Run in the copy (its network cut) until it says 'ready': BitLocker off (sysprep refuses an encrypted
+# disk; Windows is kept from turning it on again), out of the domain locally (the AD computer account is
+# left alone - the copy is never on the network), then the answer file sysprep /oobe uses.
+# Says 'decrypting <pct>', 'left-domain' (restart, then again), 'ready' or 'failed <why>'.
+_BL_KEY = r'HKLM:\SYSTEM\CurrentControlSet\Control\BitLocker'
+
+
+def generalize_prepare(language='ko-KR'):
+    import base64
+    oobe = base64.b64encode(oobe_xml(language).encode('utf-8')).decode('ascii')
+    return '\n'.join([
+        "$ErrorActionPreference = 'Stop'",
+        'try {',
+        '  $bl = $null; try { $bl = Get-BitLockerVolume -MountPoint $env:SystemDrive -ErrorAction Stop } catch { }',
+        "  if ($bl -and $bl.VolumeStatus -ne 'FullyDecrypted') {",
+        f"    New-Item -Path '{_BL_KEY}' -Force | Out-Null; Set-ItemProperty -Path '{_BL_KEY}' -Name PreventDeviceEncryption -Value 1 -Type DWord",
+        "    if ($bl.VolumeStatus -ne 'DecryptionInProgress') { Disable-BitLocker -MountPoint $env:SystemDrive | Out-Null }",
+        "    'decrypting ' + [int]$bl.EncryptionPercentage; exit 0 }",
+        '  $cs = Get-CimInstance Win32_ComputerSystem',
+        '  if ($cs.PartOfDomain) {',
+        "    $r = Invoke-CimMethod -InputObject $cs -MethodName UnjoinDomainOrWorkgroup -Arguments @{ FUnjoinOptions = [uint32]0 }",
+        "    if ($r.ReturnValue -ne 0) { throw ('leaving the domain failed (' + $r.ReturnValue + ')') }",
+        "    $null = Invoke-CimMethod -InputObject (Get-CimInstance Win32_ComputerSystem) -MethodName JoinDomainOrWorkgroup -Arguments @{ Name = 'WORKGROUP' }",
+        "    'left-domain'; exit 0 }",
+        f"  New-Item -ItemType Directory -Force -Path '{WIN_DIR}' | Out-Null",
+        f"  [IO.File]::WriteAllBytes('{WIN_DIR}\\oobe.xml', [Convert]::FromBase64String('{oobe}'))",
+        "  'ready'",
+        "} catch { 'failed ' + $_.Exception.Message }",
+        'exit 0']) + '\n'
+
+
+# sysprep still running, or gone without shutting Windows down (then the reason from its own log)
+SYSPREP_CHECK = ("if (Get-Process sysprep -ErrorAction SilentlyContinue) { 'running' } else { 'gone'; "
+                 "Get-Content \"$env:SystemRoot\\System32\\Sysprep\\Panther\\setuperr.log\" -Tail 6 -ErrorAction SilentlyContinue }")
+
+
 def parse_status(text):
     """('ready' | 'failed' | 'stage', detail) from STATUS_LINUX / STATUS_WINDOWS output."""
     first = (text or '').strip().split('\n', 1)[0].strip()
