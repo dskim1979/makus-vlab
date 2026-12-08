@@ -2,12 +2,19 @@
 
   GET  /api/vlab/features          {profile, groups, chosen, catalog}   signed in
   PUT  /api/vlab/admin/features    {profile, groups}                    admin.settings
+  GET  /api/vlab/admin/install     the install's address, ports and bundled domain   admin.settings
+
+The install values come from the install .env (deploy/install.sh asks them): shown, not changed here.
+The ports are published by Docker on the host and the domain is made on the DC's first start, so a
+change goes through the .env and `docker compose up -d` - the domain only before the first start.
 """
+import os
+
 from flask import Blueprint, jsonify, request
 
 from pegaprox.utils.audit import get_client_ip, log_audit
 from pegaprox.utils.auth import require_auth
-from pegaprox.vlab import features
+from pegaprox.vlab import features, directory, logon_ca
 
 bp = Blueprint('vlab_features', __name__)
 
@@ -39,3 +46,36 @@ def put_features():
     saved = features.save(profile, groups, by=user)
     log_audit(user, 'vlab.features', f"profile {saved['profile']}, groups {', '.join(saved['groups']) or '(core only)'}", get_client_ip())
     return jsonify(dict(saved, catalog=_catalog()))
+
+
+def _port(name, default):
+    v = (os.environ.get(name) or '').strip()
+    return int(v) if v.isdigit() and 0 < int(v) < 65536 else default
+
+
+def install_settings():
+    """What the install was set up with, read from the engine's environment."""
+    from urllib.parse import urlsplit
+    host = (os.environ.get('VLAB_HOSTNAME') or '').strip() or 'vlab.local'
+    https = _port('VLAB_HTTPS_PORT', 443)
+    wg_on = (os.environ.get('VLAB_WARPGATE') or '0').strip() == '1'
+    try:
+        wg_http = urlsplit(os.environ.get('VLAB_WARPGATE_URL') or '').port or 8888
+    except ValueError:
+        wg_http = 8888
+    d = directory.config()
+    return {
+        'hostname': host,
+        'url': f"https://{host}{'' if https == 443 else f':{https}'}",
+        'ports': {'https': https, 'http': _port('VLAB_HTTP_PORT', 80)},
+        'warpgate': {'on': wg_on, 'http': wg_http, 'rdp': _port('VLAB_WARPGATE_RDP_PORT', 3389),
+                     'ssh': _port('VLAB_WARPGATE_SSH_PORT', 2222), 'vnc': _port('VLAB_WARPGATE_VNC_PORT', 5900)},
+        'directory': {'on': d['enabled'], 'realm': d['realm'], 'domain': d['domain'], 'fqdn': d['fqdn'], 'ip': d['ip']},
+        'crl_url': (os.environ.get('VLAB_LOGON_CRL_URL') or '').strip() or logon_ca.default_crl_url(),
+    }
+
+
+@bp.route('/api/vlab/admin/install', methods=['GET'])
+@require_auth(perms=['admin.settings'])
+def get_install():
+    return jsonify(install_settings())
