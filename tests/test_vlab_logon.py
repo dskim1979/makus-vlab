@@ -61,6 +61,8 @@ class Guest:
         self.prev = ''
         self.ppl = 'off'
         self.ppl_off_set, self.locked, self.restarts = False, False, 0
+        self.ntauth = True                  # the CA in the machine's NTAuth store
+        self.ntauth_added = 0
         self.runs, self.armed, self._pids, self.files = [], None, {}, {}
         mgr._api_get.side_effect = self.get
         mgr._api_post.side_effect = self.post
@@ -99,6 +101,12 @@ class Guest:
             return {'exitcode': 0, 'out-data': 'armed=ok\nthumb=00\n'}
         if cmd[-1] in ('clear', 'status'):
             return {'exitcode': 0, 'out-data': 'version=1.0.0\ncp=registered\nlsa_ppl=off\nstate=none\n'}
+        if cmd[0] == 'reg.exe':
+            return {'exitcode': 0 if self.ntauth else 1, 'out-data': ''}
+        if cmd[0] == 'powershell.exe' and 'NTAuth' in cmd[-1] and 'certutil' in cmd[-1]:
+            assert 'BEGIN CERTIFICATE' in (stdin or '')
+            self.ntauth, self.ntauth_added = True, self.ntauth_added + 1
+            return {'exitcode': 0, 'out-data': 'ntauth=added\n'}
         if cmd[0] == 'shutdown.exe':
             self.restarts += 1
             if not self.locked:
@@ -637,3 +645,35 @@ def test_expired_certificates_are_forgotten_after_a_month(sso):
     assert logon_ca.prune() == 1
     assert [r['serial'] for r in logon_ca.issued(desktop_id=desk['id'])] != ['old1'] and len(logon_ca.issued(desktop_id=desk['id'])) == 1
     assert vlab_logon.ARMS_AT_ONCE == 8
+
+
+def test_the_ca_is_put_back_in_ntauth_before_a_sign_in(sso):
+    """Group policy on a domain member replaces the NTAuth store with the domain's: the CA there is
+    checked before every sign-in and put back when gone (makus-vdi-01 on 192.168.0.55)."""
+    g, desk = sso['g'], sso['desk']
+    ok, code, _ = vlab_logon.arm(desk, sso['mgr'], 'pve1', 'alice')
+    assert ok and g.ntauth_added == 0                                   # there: only looked at
+    sha1 = logon_ca.ca_info()['sha1'].upper()
+    assert any(d['command'][0] == 'reg.exe' and d['command'][-1].endswith(sha1) for d in g.execs())
+    g.ntauth = False                                                    # a policy refresh emptied it
+    ok, code, _ = vlab_logon.arm(desk, sso['mgr'], 'pve1', 'alice')
+    assert ok and g.ntauth_added == 1
+    audit = sso['seed'].db.conn.execute("SELECT details FROM audit_log WHERE action = 'vlab.logon.ntauth'").fetchall()
+    assert audit and 'put back' in audit[-1][0]
+    script = vlab_logon._ntauth_add_script(sha1)
+    assert f"Certificates\\{sha1}'" in script and 'certutil -f -enterprise -addstore NTAuth' in script
+
+
+def test_a_failed_ntauth_repair_does_not_stop_the_sign_in(sso, monkeypatch):
+    g, desk = sso['g'], sso['desk']
+    g.ntauth = False
+    orig = g._answer
+
+    def answer(cmd, stdin):
+        if cmd[0] == 'powershell.exe' and 'NTAuth' in cmd[-1]:
+            return {'exitcode': 0, 'out-data': 'ntauth=failed 5 Access is denied\n'}
+        return orig(cmd, stdin)
+    monkeypatch.setattr(g, '_answer', answer)
+    assert vlab_logon.ensure_ntauth(desk, sso['mgr'], 'pve1') == 'failed 5 Access is denied'
+    ok, code, _ = vlab_logon.arm(desk, sso['mgr'], 'pve1', 'alice')
+    assert ok, code

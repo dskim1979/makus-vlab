@@ -95,6 +95,52 @@ def _arm(desk, mgr, node, username, portal_session='', client_ip=''):
         return _arm_now(desk, mgr, node, username, portal_session, client_ip)
 
 
+# Windows checks both the sign-in certificate and the DC's KDC certificate against the machine's NTAuth
+# store. On a domain member, group policy replaces that store with the domain's NTAuthCertificates at every
+# refresh (about every 90 minutes, and at sign-in): a desktop whose install put the CA there lost it again
+# (found on 192.168.0.55: makus-vdi-01 refused every sign-in with 0xC000040D four seconds after a policy
+# refresh). So before each sign-in the CA is looked for there (reg.exe: fast) and put back when it is gone;
+# the bundled DC publishes it in the domain too (deploy/directory/entrypoint.sh in the console repository).
+NTAUTH_KEY = r'HKLM\SOFTWARE\Microsoft\EnterpriseCertificates\NTAuth\Certificates'
+NTAUTH_WAIT = 15
+
+
+def _ntauth_add_script(sha1):
+    k = 'HKLM:' + NTAUTH_KEY[4:] + '\\' + sha1
+    return (f"$k = '{k}'; if (Test-Path $k) {{ 'ntauth=ok'; exit 0 }}; "
+            r"$f = Join-Path $env:SystemRoot ('Temp\moavi-logon-ca-' + [guid]::NewGuid().ToString('N') + '.cer'); "
+            "[IO.File]::WriteAllText($f, [Console]::In.ReadToEnd()); "
+            "$o = certutil -f -enterprise -addstore NTAuth $f 2>&1; $rc = $LASTEXITCODE; Remove-Item $f -ErrorAction SilentlyContinue; "
+            "if ($rc -eq 0 -and (Test-Path $k)) { 'ntauth=added' } else { 'ntauth=failed ' + $rc + ' ' + ($o | Select-Object -Last 1) }")
+
+
+def ensure_ntauth(desk, mgr, node):
+    """The logon CA in this Windows desktop's NTAuth store: 'ok', 'added' or 'failed <why>'. Never
+    raises; a failure does not stop the sign-in (it is tried, and its own error tells)."""
+    from pegaprox.api.vlab_next import _agent_run
+    info, pem = logon_ca.ca_info(), logon_ca.ca_cert_pem()
+    if not info or not pem:
+        return 'failed no CA'
+    sha1, vmid = info['sha1'].upper(), int(desk['vmid'])
+    try:
+        rc, _out, _err, _e = _agent_run(mgr, node, vmid, ['reg.exe', 'query', f'{NTAUTH_KEY}\\{sha1}'], wait=NTAUTH_WAIT)
+        if rc == 0:
+            return 'ok'
+        rc, out, err, e = _agent_run(mgr, node, vmid, ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                                                       '-Command', _ntauth_add_script(sha1)], stdin=pem, wait=NTAUTH_WAIT)
+    except Exception as ex:
+        return f'failed {str(ex)[:200]}'
+    said = _kv(out).get('ntauth', '') or (e or err or f'exit {rc}').strip()[:200]
+    if said == 'added':
+        logging.info(f"[VLAB] qemu/{vmid}: logon CA put back in the NTAuth store")
+        log_audit('system', 'vlab.logon.ntauth', f"'{desk.get('name')}' (qemu/{vmid}): the desktop sign-in CA was missing from "
+                  "the NTAuth store (group policy replaces it with the domain's) and was put back", '')
+    elif said != 'ok':
+        logging.warning(f"[VLAB] qemu/{vmid}: logon CA not in the NTAuth store and not put back: {said}")
+        return said if said.startswith('failed') else f'failed {said}'
+    return said
+
+
 def _arm_now(desk, mgr, node, username, portal_session='', client_ip=''):
     from pegaprox.api.vlab_next import _agent_run, agent_exec_disabled
     ok, code = logon_ca.eligible(username, desk['id'])
@@ -104,6 +150,7 @@ def _arm_now(desk, mgr, node, username, portal_session='', client_ip=''):
     if inst.get('state') == 'unsupported':
         return False, inst.get('code') or 'UNSUPPORTED', inst.get('detail') or ''
     vmid = int(desk['vmid'])
+    ensure_ntauth(desk, mgr, node)
     try:
         rc, out, err, e = _agent_run(mgr, node, vmid, [EXE, 'prepare'], wait=PREPARE_WAIT)
     except Exception as ex:
