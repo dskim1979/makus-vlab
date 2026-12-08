@@ -86,7 +86,9 @@ def test_tick_sends_task_failures_through_the_alert_path(api, seed, monkeypatch)
 
     mgr = Mgr()
     from pegaprox.api import vlab_next as nxt
-    monkeypatch.setattr(nxt, '_task_clusters', lambda only=None: iter([('c1', mgr)]))
+    import pegaprox.globals as g
+    monkeypatch.setattr(g, 'cluster_managers', {'c1': mgr})   # the real cluster list, outside any request
+    monkeypatch.setattr(nxt, '_task_clusters', lambda only=None: (_ for _ in ()).throw(RuntimeError('needs a request')))
     monkeypatch.setattr(nxt.core, '_cluster_name', lambda cid, m: 'LAB-PVE')
     t = {'upid': 'UPID:pve1:1:2:3:vzdump:101:root@pam:', 'node': 'pve1', 'type': 'vzdump', 'id': '101'}
     mgr.tasks = [dict(t, starttime=90, endtime=100, status='OK')]

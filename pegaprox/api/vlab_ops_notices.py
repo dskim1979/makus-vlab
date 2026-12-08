@@ -119,6 +119,16 @@ def _clusters_with_task_rule():
         return set()
 
 
+def _connected_clusters():
+    """The connected Proxmox clusters. Not nxt._task_clusters(): that asks whether the signed-in
+    user may reach each one (check_cluster_access reads the request), and this runs in the minute
+    loop with no request - every round failed with 'Working outside of application context'."""
+    from pegaprox.globals import cluster_managers
+    for cid, mgr in list(cluster_managers.items()):
+        if getattr(mgr, 'cluster_type', 'proxmox') == 'proxmox' and getattr(mgr, 'is_connected', False):
+            yield cid, mgr
+
+
 def task_check(s, st):
     from pegaprox.api import vlab_next as nxt
     from pegaprox.vlab import store
@@ -126,7 +136,7 @@ def task_check(s, st):
     desks = {(d['cluster_id'], int(d['vmid'])): d for d in store.list_desktops()}
     types = set(s['task_types'])
     ruled = _clusters_with_task_rule()
-    for cid, mgr in nxt._task_clusters():
+    for cid, mgr in _connected_clusters():
         if cid in ruled:            # an admin set the engine's own 작업 실패 rule there: it tells
             cursors.pop(cid, None)
             continue
