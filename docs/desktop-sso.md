@@ -46,6 +46,8 @@
   `vlab_logon_issued` + 감사 `vlab.logon.issue`: 사용자·데스크톱·포털 세션 해시·일련번호·만료),
   `pegaprox/api/vlab_logon.py`(연결 훅 `arm_for_connect` — 실패해도 연결은 진행, 평소 로그온 화면; 설치·상태·설정
   API), 풀 정책 `desktop_sso`(기본 꺼짐), CLI `python -m pegaprox.vlab.logon_ca import-ca|set|pool-sso|status`.
+- **범위**: 동봉 DC(vlab-directory) 계정과 그 DC에 가입한 데스크톱만. 고객사 자체 AD/LDAP 계정이면 `NOT_DIRECTORY_ACCOUNT`로
+  발급하지 않고 평소 로그온 화면(비밀번호). 자체 AD 지원은 그 AD의 NTAuth·KDC 인증서·CRL 경로를 고객사가 맞춰야 해서 아직 없다.
 - **운영 도구**: `moavi-logon.exe selftest [all]`(대기 로그온으로 LsaLogonUser, 소비 안 함 — 새 Windows/DC 검증용),
   `C:\ProgramData\MoaviLogon\cp-options.txt`(SYSTEM·Administrators만; `debug=on`이면 CSP 호출 전부 기록, 그 밖의
   키는 시험용 스위치), 기록 `C:\ProgramData\MoaviLogon\logon.log`(비밀·키 없음).
