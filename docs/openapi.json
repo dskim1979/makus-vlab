@@ -67392,6 +67392,42 @@
         "x-pegaprox-auth": "public"
       }
     },
+    "/api/vlab/pki/moavi-logon.crl": {
+      "get": {
+        "operationId": "vlab_logon.logon_crl_get",
+        "tags": [
+          "vlab_logon"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Bad request"
+          }
+        },
+        "summary": "Public on purpose: Windows (LSASS, as the machine) fetches the CRL of the KDC certificate's CA at every certificate sign-in. Only public facts: the CA's name and an empty revocation list.",
+        "x-pegaprox-auth": "public"
+      }
+    },
+    "/api/vlab/pki/moavi-logon-ca.cer": {
+      "get": {
+        "operationId": "vlab_logon.logon_ca_cert_get",
+        "tags": [
+          "vlab_logon"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Bad request"
+          }
+        },
+        "summary": "Public on purpose: the CA certificate (what the desktops trust; no key).",
+        "x-pegaprox-auth": "public"
+      }
+    },
     "/api/vlab/admin/logon-sso": {
       "get": {
         "operationId": "vlab_logon.get_logon_sso_get",

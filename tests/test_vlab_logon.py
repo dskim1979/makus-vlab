@@ -61,6 +61,8 @@ class Guest:
         self.prev = ''
         self.ppl = 'off'
         self.ppl_off_set, self.locked, self.restarts = False, False, 0
+        self.ntauth = True                  # the CA in the machine's NTAuth store
+        self.ntauth_added = 0
         self.runs, self.armed, self._pids, self.files = [], None, {}, {}
         mgr._api_get.side_effect = self.get
         mgr._api_post.side_effect = self.post
@@ -99,6 +101,12 @@ class Guest:
             return {'exitcode': 0, 'out-data': 'armed=ok\nthumb=00\n'}
         if cmd[-1] in ('clear', 'status'):
             return {'exitcode': 0, 'out-data': 'version=1.0.0\ncp=registered\nlsa_ppl=off\nstate=none\n'}
+        if cmd[0] == 'reg.exe':
+            return {'exitcode': 0 if self.ntauth else 1, 'out-data': ''}
+        if cmd[0] == 'powershell.exe' and 'NTAuth' in cmd[-1] and 'certutil' in cmd[-1]:
+            assert 'BEGIN CERTIFICATE' in (stdin or '')
+            self.ntauth, self.ntauth_added = True, self.ntauth_added + 1
+            return {'exitcode': 0, 'out-data': 'ntauth=added\n'}
         if cmd[0] == 'shutdown.exe':
             self.restarts += 1
             if not self.locked:
@@ -221,6 +229,11 @@ def test_import_from_the_dc_files(sso, tmp_path, monkeypatch):
     info, why = logon_ca.import_from_dir()
     assert why is None and info['source'].startswith('file:')
     assert (tmp_path / 'ca.key').read_text() == kpem                 # read only
+    assert logon_ca.dir_ca_differs() is False
+    (tmp_path / 'ca.pem').write_text(_ca()[2])                       # the DC made another CA
+    assert logon_ca.dir_ca_differs() is True
+    (tmp_path / 'ca.pem').unlink()
+    assert logon_ca.dir_ca_differs() is False
 
 
 # --- who gets one ------------------------------------------------------------------------------
@@ -637,3 +650,72 @@ def test_expired_certificates_are_forgotten_after_a_month(sso):
     assert logon_ca.prune() == 1
     assert [r['serial'] for r in logon_ca.issued(desktop_id=desk['id'])] != ['old1'] and len(logon_ca.issued(desktop_id=desk['id'])) == 1
     assert vlab_logon.ARMS_AT_ONCE == 8
+
+
+def test_the_ca_is_put_back_in_ntauth_before_a_sign_in(sso):
+    """Group policy on a domain member replaces the NTAuth store with the domain's: the CA there is
+    checked before every sign-in and put back when gone (makus-vdi-01 on 192.168.0.55)."""
+    g, desk = sso['g'], sso['desk']
+    ok, code, _ = vlab_logon.arm(desk, sso['mgr'], 'pve1', 'alice')
+    assert ok and g.ntauth_added == 0                                   # there: only looked at
+    sha1 = logon_ca.ca_info()['sha1'].upper()
+    assert any(d['command'][0] == 'reg.exe' and d['command'][-1].endswith(sha1) for d in g.execs())
+    g.ntauth = False                                                    # a policy refresh emptied it
+    ok, code, _ = vlab_logon.arm(desk, sso['mgr'], 'pve1', 'alice')
+    assert ok and g.ntauth_added == 1
+    audit = sso['seed'].db.conn.execute("SELECT details FROM audit_log WHERE action = 'vlab.logon.ntauth'").fetchall()
+    assert audit and 'put back' in audit[-1][0]
+    script = vlab_logon._ntauth_add_script(sha1)
+    assert f"Certificates\\{sha1}'" in script and 'certutil -f -enterprise -addstore NTAuth' in script
+
+
+def test_a_failed_ntauth_repair_does_not_stop_the_sign_in(sso, monkeypatch):
+    g, desk = sso['g'], sso['desk']
+    g.ntauth = False
+    orig = g._answer
+
+    def answer(cmd, stdin):
+        if cmd[0] == 'powershell.exe' and 'NTAuth' in cmd[-1]:
+            return {'exitcode': 0, 'out-data': 'ntauth=failed 5 Access is denied\n'}
+        return orig(cmd, stdin)
+    monkeypatch.setattr(g, '_answer', answer)
+    assert vlab_logon.ensure_ntauth(desk, sso['mgr'], 'pve1') == 'failed 5 Access is denied'
+    ok, code, _ = vlab_logon.arm(desk, sso['mgr'], 'pve1', 'alice')
+    assert ok, code
+
+
+def test_the_engine_serves_its_own_crl_and_ca_without_a_sign_in(sso):
+    """Windows fetches the CRL of the KDC certificate's CA at every certificate sign-in: the engine signs
+    it (it was a file on a hand-started web server on 192.168.0.55, that would have run out)."""
+    client = sso['api'].anon()                                           # nobody signed in
+    r = client.get('/api/vlab/pki/moavi-logon.crl')
+    assert r.status_code == 200 and r.mimetype == 'application/pkix-crl'
+    crl = x509.load_der_x509_crl(r.data)
+    assert crl.is_signature_valid(sso['ca'].public_key()) and crl.issuer == sso['ca'].subject
+    assert len(list(crl)) == 0
+    upd = crl.next_update_utc
+    days = (upd - dt.datetime.now(dt.timezone.utc)).total_seconds() / 86400
+    assert logon_ca.CRL_DAYS - 1 < days <= logon_ca.CRL_DAYS
+    assert logon_ca.crl_der() == r.data                                  # cached
+    later = logon_ca.crl_der(at=dt.datetime.now().timestamp() + logon_ca.CRL_CACHE + 5)
+    assert later != r.data                                               # made again
+    r = client.get('/api/vlab/pki/moavi-logon-ca.cer')
+    assert r.status_code == 200 and x509.load_der_x509_certificate(r.data) == sso['ca']
+
+
+def test_the_crl_url_follows_the_consoles_address_not_a_written_in_one(monkeypatch):
+    monkeypatch.delenv('VLAB_LOGON_CRL_URL', raising=False)
+    monkeypatch.setenv('VLAB_PUBLIC_URL', 'https://desk.example.co.kr:8443/')
+    assert logon_ca.default_crl_url() == 'http://desk.example.co.kr/pki/moavi-logon.crl'
+    monkeypatch.delenv('VLAB_PUBLIC_URL')
+    monkeypatch.setenv('VLAB_HOSTNAME', '10.0.0.5')
+    assert logon_ca.default_crl_url() == 'http://10.0.0.5/pki/moavi-logon.crl'
+    monkeypatch.setenv('VLAB_HTTP_PORT', '8080')                          # port 80 published elsewhere (.55)
+    assert logon_ca.default_crl_url() == 'http://10.0.0.5:8080/pki/moavi-logon.crl'
+    monkeypatch.setenv('VLAB_HTTP_PORT', '80')
+    assert logon_ca.default_crl_url() == 'http://10.0.0.5/pki/moavi-logon.crl'
+    monkeypatch.delenv('VLAB_HTTP_PORT')
+    monkeypatch.delenv('VLAB_HOSTNAME')
+    assert logon_ca.default_crl_url() == ''
+    import pathlib
+    assert '192.168.0.55' not in pathlib.Path(logon_ca.__file__).read_text(encoding='utf-8').split('def default_crl_url')[0]

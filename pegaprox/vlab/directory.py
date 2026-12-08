@@ -1101,6 +1101,43 @@ def computer_name(vmid):
     return settings()['computer_name'].replace('{vmid}', str(int(vmid)))[:15]
 
 
+_TREE_DELETE = ('1.2.840.113556.1.4.805', True, None)   # a computer may hold child objects (BitLocker keys)
+
+
+def computer_account(name):
+    """The DN of the computer account named `name` anywhere in the domain, or ''."""
+    c = config()
+    with session() as conn:
+        found = _search(conn, c['base_dn'], f'(&(objectClass=computer)(sAMAccountName={_esc(name)}$))', ['sAMAccountName'])
+    return found[0]['dn'] if found else ''
+
+
+def free_computer_name(name, desktop_id):
+    """Before a desktop that is in no domain joins as `name`: an account of that name left from an
+    earlier VM (deleted, reset, made again with the same VMID) makes Windows join under its own name
+    while it calls itself `name` - its secure channel then fails (ACCESS_DENIED) and Remote Desktop
+    Users cannot take the domain group (MD-116 on 192.168.0.55). Such an account is removed when it
+    is in OU=Desktops and no other desktop is joined as that name; else NAME_TAKEN. Returns the DN
+    removed or ''."""
+    from pegaprox.vlab import store
+    c = config()
+    others = [d for d, r in joins().items() if d != desktop_id and r.get('state') == 'joined'
+              and (r.get('computer') or '').lower() == name.lower()
+              and store.get_desktop(d)]   # a row of a deleted desktop holds no name
+    with session() as conn:
+        found = _search(conn, c['base_dn'], f'(&(objectClass=computer)(sAMAccountName={_esc(name)}$))', ['sAMAccountName'])
+        if not found:
+            return ''
+        dn = found[0]['dn']
+        if not dn.lower().endswith(',' + c['desktops_dn'].lower()):
+            raise DirectoryError('NAME_TAKEN', f'{name} is a computer outside {c["desktops_dn"]} ({dn}): not removed - '
+                                               'change the computer name pattern or remove it by hand')
+        if others:
+            raise DirectoryError('NAME_TAKEN', f'{name} is the name of another joined desktop: not removed')
+        _check(conn, conn.delete(dn, controls=[_TREE_DELETE]), f'delete the old computer account {name}')
+    return dn
+
+
 def desktop_dns():
     s = settings()
     return list(s['desktop_dns']) or ([config()['ip']] if config()['ip'] else [])
@@ -1153,6 +1190,10 @@ def windows_join_script(name, restart=False, taken_sids=(), lsa_off=False):
         "  \"domain=$($cs.Domain)\"; \"computer=$env:COMPUTERNAME\"",
         "  if ($cs.Domain -ine $domain) { exit 21 }",
         "  'joined=1'",
+        # its domain account must answer to it: joined under another name, it fails (ACCESS_DENIED)
+        # (only once the join's restart is done: until then Netlogon\JoinDomain is there and the channel is not up)
+        "  if (Test-Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\JoinDomain') { 'reboot=1' }",
+        "  else { try { if (Test-ComputerSecureChannel -ErrorAction Stop) { 'secure=1' } else { 'secure=0' } } catch { 'secure=unknown' } }",
         # joined some other way (a template build, by hand): its users may still not be let in over RDP
         # (4625 0xc000015b, 'the requested logon type has not been granted') - the group goes in here too
         ("  " + rdp_group_ps) if s['rdp_group'] else "  'rdp_group=skipped'",

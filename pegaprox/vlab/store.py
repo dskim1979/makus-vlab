@@ -277,8 +277,18 @@ def set_assignment(desktop_id, username):
 def remove_desktop(desktop_id):
     db().execute('DELETE FROM vlab_desktops WHERE id = ?', (desktop_id,))
     _forget_warpgate(desktop_id)
+    _forget_join(desktop_id)
     _release_netiso(desktop_id)
     _release_netseg(desktop_id)
+
+
+def _forget_join(desktop_id):
+    """Its domain join row goes too: it would keep holding the computer name (pegaprox/vlab/directory.py)."""
+    try:
+        from pegaprox.vlab.directory import forget_desktop
+        forget_desktop(desktop_id)
+    except Exception as e:
+        logging.warning(f'[VLAB] domain join row of {desktop_id} not removed: {str(e)[:200]}')
 
 
 def _release_netiso(desktop_id):
