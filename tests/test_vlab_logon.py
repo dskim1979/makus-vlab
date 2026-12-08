@@ -710,6 +710,11 @@ def test_the_crl_url_follows_the_consoles_address_not_a_written_in_one(monkeypat
     monkeypatch.delenv('VLAB_PUBLIC_URL')
     monkeypatch.setenv('VLAB_HOSTNAME', '10.0.0.5')
     assert logon_ca.default_crl_url() == 'http://10.0.0.5/pki/moavi-logon.crl'
+    monkeypatch.setenv('VLAB_HTTP_PORT', '8080')                          # port 80 published elsewhere (.55)
+    assert logon_ca.default_crl_url() == 'http://10.0.0.5:8080/pki/moavi-logon.crl'
+    monkeypatch.setenv('VLAB_HTTP_PORT', '80')
+    assert logon_ca.default_crl_url() == 'http://10.0.0.5/pki/moavi-logon.crl'
+    monkeypatch.delenv('VLAB_HTTP_PORT')
     monkeypatch.delenv('VLAB_HOSTNAME')
     assert logon_ca.default_crl_url() == ''
     import pathlib

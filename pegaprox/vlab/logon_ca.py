@@ -59,7 +59,9 @@ def default_crl_url():
         return ''
     if ':' in host:                          # an IPv6 address
         host = f'[{host}]'
-    return f'http://{host}{CRL_PATH}'
+    port = (os.environ.get('VLAB_HTTP_PORT') or '').strip()   # the console's http port on the host
+    port = f':{port}' if port.isdigit() and port != '80' else ''
+    return f'http://{host}{port}{CRL_PATH}'
 
 _SCHEMA = (
     # the CA: its certificate and its key, sealed

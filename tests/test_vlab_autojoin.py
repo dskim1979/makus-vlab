@@ -22,6 +22,7 @@ class Guest:
     def __init__(self, mgr):
         self.up, self.os_id, self.code, self.out = False, 'mswindows', 0, WIN_OK
         self.runs = []
+        self.queue = []                      # answers for the next runs, before self.out
         mgr._api_get.side_effect = self.get
         mgr._api_post.side_effect = self.post
 
@@ -32,7 +33,8 @@ class Guest:
             return _Resp({'result': {'id': self.os_id}})
         if url.endswith('/agent/exec-status'):
             vmid = url.split('/qemu/')[1].split('/')[0]
-            return _Resp({'exited': 1, 'exitcode': self.code, 'out-data': self.out.replace('{vmid}', vmid), 'err-data': 'x'})
+            out = self.queue.pop(0) if self.queue else self.out
+            return _Resp({'exited': 1, 'exitcode': self.code, 'out-data': out.replace('{vmid}', vmid), 'err-data': 'x'})
         return _Resp({}, 404)
 
     def post(self, url, data=None):
@@ -168,3 +170,84 @@ def test_after_the_restart_moavi_users_goes_into_remote_desktop_users(env):
     assert j['state'] == 'joined' and j['code'] == 'OK' and j['detail'] == ''
     assert directory.autojoin_waiting() == {}
     assert 'Add-LocalGroupMember' in g.scripts()[-1]
+
+
+DESKTOPS = 'OU=Desktops,OU=MOAVI,DC=moavi,DC=lan'
+NOT_JOINED = 'sid=S-1-5-21-111\ncomputer=MAKUS-FM29VAJKL\njoined=0\n'
+
+
+def _computer(dc, name, parent=DESKTOPS):
+    dn = f'CN={name},{parent}'
+    dc.conn().strategy.add_entry(dn, {'objectClass': ['top', 'person', 'organizationalPerson', 'user', 'computer'],
+                                      'sAMAccountName': f'{name}$'})
+    return dn
+
+
+def test_an_old_account_of_the_same_name_is_removed_before_the_join(env):
+    """MD-116 on 192.168.0.55: an earlier VM's MD-116$ made Windows join under its sysprep name."""
+    admin, g, pool, (d1, d2) = _setup(env)
+    dc = env[3]
+    _computer(dc, 'MD-300')
+    g.up = True
+    g.queue = [NOT_JOINED]
+    r = admin.post(f"/api/vlab/admin/desktops/{d1['id']}/domain-join", json={}).get_json()['join']
+    assert r['state'] == 'joined'
+    assert directory.computer_account('MD-300') == ''
+    assert 'Add-Computer' in g.scripts()[-1] and 'joined=' in g.scripts()[-2]       # asked first, then joined
+    assert directory.autojoin_waiting()[d1['id']]['reason'] == vd.AFTER_RESTART       # a console join is looked at too
+
+
+def test_the_name_of_another_joined_desktop_or_outside_our_ou_is_not_removed(env):
+    admin, g, pool, (d1, d2) = _setup(env)
+    dc = env[3]
+    _computer(dc, 'MD-300')
+    directory.record_join(d2['id'], 'joined', 'OK', '', 'MD-300', 'moavi.lan', 'windows')
+    g.up = True
+    g.queue = [NOT_JOINED]
+    r = admin.post(f"/api/vlab/admin/desktops/{d1['id']}/domain-join", json={}).get_json()['join']
+    assert r['state'] == 'failed' and r['code'] == 'NAME_TAKEN' and directory.computer_account('MD-300')
+    assert not any('Add-Computer' in x for x in g.scripts())
+    _computer(dc, 'MD-301', 'DC=moavi,DC=lan')
+    g.queue = [NOT_JOINED]
+    r = admin.post(f"/api/vlab/admin/desktops/{d2['id']}/domain-join", json={}).get_json()['join']
+    assert r['code'] == 'NAME_TAKEN' and 'outside' in r['detail'] and directory.computer_account('MD-301')
+
+
+def test_a_joined_desktop_is_not_asked_about_its_name_and_a_broken_channel_is_said(env):
+    admin, g, pool, (d1, d2) = _setup(env)
+    dc = env[3]
+    _computer(dc, 'MD-300')
+    g.up = True
+    g.out = 'sid=S-1-5-21-111\ndomain=moavi.lan\ncomputer=MD-300\njoined=1\nsecure=0\nrdp_group=0\n'
+    r = admin.post(f"/api/vlab/admin/desktops/{d1['id']}/domain-join", json={}).get_json()['join']
+    assert r['state'] == 'failed' and r['code'] == 'TRUST_BROKEN' and directory.computer_account('MD-300')
+    # in the look after a restart it stops there instead of trying again
+    directory.record_join(d1['id'], 'joined', 'RESTARTING', '', 'MD-300', 'moavi.lan', 'windows')
+    directory.autojoin_done(d2['id'])
+    vd.look_after_restart(d1['id'], 0)
+    vd.autojoin_round()
+    assert directory.join_of(d1['id'])['code'] == 'TRUST_BROKEN' and directory.autojoin_waiting() == {}
+
+
+def test_the_join_script_checks_the_channel_only_after_the_restart(env):
+    script = directory.windows_join_script('MD-300')
+    assert 'Test-ComputerSecureChannel' in script and 'Netlogon\\JoinDomain' in script
+
+
+def test_desktops_joined_before_the_look_are_looked_at_again_at_start(env):
+    """makus-vdi-01 (118) on 192.168.0.55: joined RESTARTING before the look existed, in a pool that
+    joins by hand."""
+    admin, g, pool, (d1, d2) = _setup(env)
+    assert admin.put(f"/api/vlab/admin/pools/{pool['id']}/policy", json={'auto_domain_join': False}).status_code == 200
+    vd.autojoin_round()
+    assert directory.autojoin_waiting() == {}
+    directory.record_join(d1['id'], 'joined', 'RESTARTING', 'joined; moavi-users not added to Remote Desktop Users yet',
+                          'MD-300', 'moavi.lan', 'windows')
+    directory.record_join(d2['id'], 'joined', 'OK', '', 'MD-301', 'moavi.lan', 'windows')
+    assert vd.requeue_unconfirmed() == 1
+    g.up = True
+    g.out = 'sid=S-1-5-21-111\ndomain=moavi.lan\ncomputer=MD-{vmid}\njoined=1\nsecure=1\nrdp_group=1\n'
+    vd.autojoin_round()
+    j = directory.join_of(d1['id'])
+    assert j['state'] == 'joined' and j['code'] == 'OK' and directory.autojoin_waiting() == {}
+    assert "shutdown.exe /r /t 15 /c 'MOAVI Desk: domain join'" not in g.scripts()[-1]   # a pool that joins by hand: no restart

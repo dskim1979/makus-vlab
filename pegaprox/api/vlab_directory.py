@@ -194,6 +194,34 @@ def _exec_blocked(error_text):
     return 'guest-exec' in t and ('disabled' in t or 'not allowed' in t)
 
 
+def _command(os_kind, script):
+    if os_kind == 'windows':
+        return ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script]
+    return ['/bin/sh', '-c', script]
+
+
+def _free_name(desk, mgr, node, os_kind, name):
+    """An account named `name` already in the domain while the desktop is in none: removed first
+    (directory.free_computer_name), or the stored failure row when it may not be. None: go on."""
+    from pegaprox.api import vlab_next as nx
+    try:
+        if not directory.computer_account(name):
+            return None
+    except directory.DirectoryError:
+        return None                          # the DC is away: the join says so itself
+    code, out, _err, _e = nx._agent_run(mgr, node, desk['vmid'], _command(os_kind, directory.status_script(os_kind)), wait=60)
+    got = nas.parse_output(out) if code == 0 else {}
+    if got.get('joined') != '0':             # joined already (the script looks at it), or not known: nothing removed
+        return None
+    try:
+        dn = directory.free_computer_name(name, desk['id'])
+    except directory.DirectoryError as e:
+        return directory.record_join(desk['id'], 'failed', e.code, e.detail, got.get('computer', ''), '', os_kind)
+    if dn:
+        log_audit('system', 'vlab.directory.join', f"{desk['vm_type']}/{desk['vmid']}: old computer account {dn} removed before the join", '')
+    return None
+
+
 def join_desktop(desk, restart=False, check_only=False):
     """Join (or only ask) one desktop. Returns the stored join row."""
     from pegaprox.api import vlab_next as nx
@@ -215,15 +243,14 @@ def join_desktop(desk, restart=False, check_only=False):
             secret = directory.join_password()
         except directory.DirectoryError as e:
             return directory.record_join(desk['id'], 'failed', e.code, e.detail, os_kind=os_kind)
+        refused = _free_name(desk, mgr, node, os_kind, name)
+        if refused:
+            return refused
         from pegaprox.api.vlab_logon import sso_on
         script = (directory.windows_join_script(name, restart, directory.taken_sids(desk['id']),
                                                 lsa_off=sso_on(store.get_pool(desk['pool_id'])))
                   if os_kind == 'windows' else directory.linux_join_script(name))
-    if os_kind == 'windows':
-        command = ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script]
-    else:
-        command = ['/bin/sh', '-c', script]
-    code, out, err, e = nx._agent_run(mgr, node, desk['vmid'], command, stdin=secret, wait=JOIN_WAIT)
+    code, out, err, e = nx._agent_run(mgr, node, desk['vmid'], _command(os_kind, script), stdin=secret, wait=JOIN_WAIT)
     secret = None
     if code is None:
         if e:
@@ -249,6 +276,10 @@ def join_desktop(desk, restart=False, check_only=False):
         return rec(desk['id'], 'not_joined', 'NOT_JOINED', 'the guest is in no domain', computer, '', os_kind)
     if domain and domain.lower() != directory.config()['realm']:
         return rec(desk['id'], 'other', 'OTHER_DOMAIN', f'the guest is in another domain: {domain}', computer, domain, os_kind)
+    if got.get('secure') == '0':
+        return rec(desk['id'], 'failed', 'TRUST_BROKEN',
+                   'in the domain, but the DC does not accept its computer account (secure channel) - joined under another '
+                   'name? Leave the domain on the desktop, then join again', computer, domain, os_kind)
     if got.get('reboot') == '1':
         code_txt = 'RESTARTING' if got.get('restarting') == '1' else 'RESTART_NEEDED'
         note = 'joined; Windows applies it after a restart' + ('' if got.get('rdp_group') != '0' else
@@ -269,6 +300,8 @@ def join_one(desktop_id):
         return _bad('Desktop not found', 404)
     restart = _body().get('restart') is True
     row = join_desktop(desk, restart=restart)
+    if _needs_look(row) and directory.active():
+        look_after_restart(desk['id'])
     log_audit(_user(), 'vlab.directory.join', f"{desk['vm_type']}/{desk['vmid']}: {row['state']} {row['code']}"
               + (' (restart)' if restart else ''), get_client_ip())
     return jsonify({'join': row})
@@ -306,7 +339,10 @@ def join_pool(pool_id):
     todo = [d for d in store.list_desktops(pool_id) if (j.get(d['id']) or {}).get('state') != 'joined']
     done = []
     for d in todo[:limit]:
-        done.append(join_desktop(d, restart=restart))
+        r = join_desktop(d, restart=restart)
+        if _needs_look(r):
+            look_after_restart(d['id'])
+        done.append(r)
     joined = sum(1 for r in done if r['state'] == 'joined')
     log_audit(_user(), 'vlab.directory.join', f"pool {pool_id}: {joined} of {len(done)} joined"
               + (' (restart)' if restart else ''), get_client_ip())
@@ -337,6 +373,35 @@ AFTER_RESTART = 'after_restart'   # queue reason: the look once the join's resta
 AFTER_RESTART_WAIT = 180
 
 
+def _needs_look(row):
+    """A joined desktop whose restart was not looked at yet, or without moavi-users in Remote Desktop Users."""
+    detail = row.get('detail') or ''
+    return row.get('state') == 'joined' and (row.get('code') in ('RESTARTING', 'RESTART_NEEDED')
+                                             or 'not added' in detail or 'not permitted' in detail)
+
+
+def look_after_restart(desktop_id, delay=AFTER_RESTART_WAIT):
+    """Look at a desktop once more after its join's restart (moavi-users into Remote Desktop Users)."""
+    directory.enqueue(desktop_id, AFTER_RESTART)
+    directory.autojoin_later(desktop_id, 0, delay)
+
+
+def requeue_unconfirmed():
+    """At engine start: desktops joined before the after-restart look existed (or whose look gave up)
+    are looked at once more. Returns how many."""
+    if not directory.active():
+        return 0
+    waiting = directory.autojoin_waiting()
+    n = 0
+    for did, row in directory.joins().items():
+        if did not in waiting and _needs_look(row) and store.get_desktop(did):
+            look_after_restart(did, 0)
+            n += 1
+    if n:
+        logging.info(f'[VLAB] automatic domain join: {n} joined desktop(s) looked at again after their restart')
+    return n
+
+
 def autojoin_round(limit=AUTO_PER_ROUND):
     """One pass over the queue (the thread below, and tests). Returns what it did."""
     done = {'joined': 0, 'waiting': 0, 'failed': 0, 'dropped': 0}
@@ -344,7 +409,10 @@ def autojoin_round(limit=AUTO_PER_ROUND):
         return done
     for row in directory.due_autojoins(limit):
         desk = store.get_desktop(row['desktop_id'])
-        if not desk or desk.get('vm_type') != 'qemu' or not directory.auto_join_on(store.get_pool(desk['pool_id'])):
+        after = row['reason'] == AFTER_RESTART
+        auto = bool(desk) and directory.auto_join_on(store.get_pool(desk['pool_id']))
+        # the look after a restart also for a pool that joins by hand (the console's 도메인 가입)
+        if not desk or desk.get('vm_type') != 'qemu' or not (auto or after):
             directory.autojoin_done(row['desktop_id'])
             done['dropped'] += 1
             continue
@@ -354,8 +422,7 @@ def autojoin_round(limit=AUTO_PER_ROUND):
             continue
         if not ha.confirm_step(f"automatic domain join of {desk['vm_type']}/{desk['vmid']}"):
             break
-        after = row['reason'] == AFTER_RESTART
-        r = join_desktop(desk, restart=not _signed_in(desk))
+        r = join_desktop(desk, restart=auto and not _signed_in(desk))
         if after:
             # the look after the join's restart: moavi-users into Remote Desktop Users now that the domain
             # answers (the already-joined branch of the script); the desktop stays 'joined' meanwhile
@@ -365,11 +432,22 @@ def autojoin_round(limit=AUTO_PER_ROUND):
             if r['state'] == 'joined' and not missing:
                 directory.autojoin_done(desk['id'])
                 continue
+            if r['state'] != 'joined' and r['code'] not in _WAIT_CODES:
+                # TRUST_BROKEN (the domain account does not match), a failed join, another domain: said on the desktop
+                directory.autojoin_done(desk['id'])
+                done['failed'] += 1
+                continue
             attempts = row['attempts'] + 1
             if r['state'] != 'joined':                 # restarting (no agent yet): the joined row stays as it was
                 directory.record_join(desk['id'], 'joined', prev.get('code') or 'RESTARTING', prev.get('detail') or '',
                                       prev.get('computer') or '', prev.get('domain') or '', prev.get('os') or '')
             if attempts >= directory.AUTO_MAX_ATTEMPTS:
+                cur = directory.join_of(desk['id']) or {}
+                if cur.get('code') in ('RESTARTING', 'RESTART_NEEDED'):
+                    # not looked at again by itself: the row says what is missing (the next engine start asks once more)
+                    directory.record_join(desk['id'], 'joined', 'RESTART_NEEDED',
+                                          'joined; not confirmed after the restart - moavi-users not added to Remote Desktop Users yet',
+                                          cur.get('computer') or '', cur.get('domain') or '', cur.get('os') or '')
                 directory.autojoin_done(desk['id'])
             else:
                 directory.autojoin_later(desk['id'], attempts, min(60 * attempts, 600))
@@ -379,8 +457,7 @@ def autojoin_round(limit=AUTO_PER_ROUND):
             if r['code'] in ('RESTARTING', 'RESTART_NEEDED'):
                 # Windows takes the domain group only once the join applied (makus-vdi-01 on 192.168.0.55 stayed
                 # without moavi-users in Remote Desktop Users): looked at again after the restart
-                directory.enqueue(desk['id'], AFTER_RESTART)
-                directory.autojoin_later(desk['id'], 0, AFTER_RESTART_WAIT)
+                look_after_restart(desk['id'])
             else:
                 directory.autojoin_done(desk['id'])
             done['joined'] += 1
@@ -429,5 +506,9 @@ def _autojoin_loop():
 def start_autojoin_thread():
     global _auto_thread
     if _auto_thread is None or not _auto_thread.is_alive():
+        try:
+            requeue_unconfirmed()
+        except Exception as e:
+            logging.warning(f'[VLAB] automatic domain join: joined desktops not looked at again ({e.__class__.__name__})')
         _auto_thread = threading.Thread(target=_autojoin_loop, daemon=True, name='vlab-autojoin')
         _auto_thread.start()
