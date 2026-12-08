@@ -333,6 +333,10 @@ def _age_days(iso):
         return 0
 
 
+AFTER_RESTART = 'after_restart'   # queue reason: the look once the join's restart is done
+AFTER_RESTART_WAIT = 180
+
+
 def autojoin_round(limit=AUTO_PER_ROUND):
     """One pass over the queue (the thread below, and tests). Returns what it did."""
     done = {'joined': 0, 'waiting': 0, 'failed': 0, 'dropped': 0}
@@ -350,9 +354,35 @@ def autojoin_round(limit=AUTO_PER_ROUND):
             continue
         if not ha.confirm_step(f"automatic domain join of {desk['vm_type']}/{desk['vmid']}"):
             break
+        after = row['reason'] == AFTER_RESTART
         r = join_desktop(desk, restart=not _signed_in(desk))
+        if after:
+            # the look after the join's restart: moavi-users into Remote Desktop Users now that the domain
+            # answers (the already-joined branch of the script); the desktop stays 'joined' meanwhile
+            detail = r.get('detail') or ''
+            missing = r['state'] == 'joined' and (r['code'] in ('RESTARTING', 'RESTART_NEEDED')
+                                                  or 'not permitted' in detail or 'not added' in detail)
+            if r['state'] == 'joined' and not missing:
+                directory.autojoin_done(desk['id'])
+                continue
+            attempts = row['attempts'] + 1
+            if r['state'] != 'joined':                 # restarting (no agent yet): the joined row stays as it was
+                directory.record_join(desk['id'], 'joined', prev.get('code') or 'RESTARTING', prev.get('detail') or '',
+                                      prev.get('computer') or '', prev.get('domain') or '', prev.get('os') or '')
+            if attempts >= directory.AUTO_MAX_ATTEMPTS:
+                directory.autojoin_done(desk['id'])
+            else:
+                directory.autojoin_later(desk['id'], attempts, min(60 * attempts, 600))
+                done['waiting'] += 1
+            continue
         if r['state'] == 'joined':
-            directory.autojoin_done(desk['id'])
+            if r['code'] in ('RESTARTING', 'RESTART_NEEDED'):
+                # Windows takes the domain group only once the join applied (makus-vdi-01 on 192.168.0.55 stayed
+                # without moavi-users in Remote Desktop Users): looked at again after the restart
+                directory.enqueue(desk['id'], AFTER_RESTART)
+                directory.autojoin_later(desk['id'], 0, AFTER_RESTART_WAIT)
+            else:
+                directory.autojoin_done(desk['id'])
             done['joined'] += 1
             continue
         if r['code'] not in _WAIT_CODES:            # NOT_SYSPREPPED, JOIN_FAILED, NO_DNS, OTHER_DOMAIN, ...

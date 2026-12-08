@@ -73,7 +73,9 @@ def test_a_new_desktop_waits_for_its_agent_then_joins_and_restarts(env):
     g.up = True
     _due_now()
     out = vd.autojoin_round()
-    assert out['joined'] == 2 and directory.autojoin_waiting() == {}
+    assert out['joined'] == 2
+    # looked at once more after the join's restart (moavi-users into Remote Desktop Users)
+    assert {r['reason'] for r in directory.autojoin_waiting().values()} == {vd.AFTER_RESTART}
     j = directory.join_of(d1['id'])
     assert j['state'] == 'joined' and j['code'] == 'RESTARTING' and j['machine_sid'] == 'S-1-5-21-111'
     assert 'shutdown.exe /r' in g.scripts()[0]                                  # nobody signed in: restart now
@@ -126,7 +128,8 @@ def test_the_policy_switch(env):
     assert directory.autojoin_waiting()[d1['id']]['reason'] == 'reset'
     _due_now()
     vd.autojoin_round()
-    assert directory.join_of(d1['id'])['state'] == 'joined' and d1['id'] not in directory.autojoin_waiting()
+    assert directory.join_of(d1['id'])['state'] == 'joined'
+    assert directory.autojoin_waiting()[d1['id']]['reason'] == vd.AFTER_RESTART   # looked at once more after its restart
 
 
 def test_off_without_the_bundled_directory(api, seed, monkeypatch):
@@ -138,3 +141,30 @@ def test_off_without_the_bundled_directory(api, seed, monkeypatch):
     pool = admin.post('/api/vlab/admin/pools', json={'name': 'x', 'type': 'dedicated', 'cluster_id': CID}).get_json()['pool']
     admin.post(f"/api/vlab/admin/pools/{pool['id']}/desktops", json={'vmid': 300})
     assert directory.autojoin_waiting() == {} and vd.autojoin_round() == {'joined': 0, 'waiting': 0, 'failed': 0, 'dropped': 0}
+
+
+def test_after_the_restart_moavi_users_goes_into_remote_desktop_users(env):
+    """Right after Add-Computer the domain group cannot be resolved yet (rdp_group=0): the desktop is
+    looked at again once it restarted, through the already-joined branch (makus-vdi-01 on 192.168.0.55)."""
+    admin, g, pool, (d1, d2) = _setup(env)
+    directory.autojoin_done(d2['id'])
+    g.up = True
+    g.out = WIN_OK.replace('rdp_group=1', 'rdp_group=0')
+    vd.autojoin_round()
+    j = directory.join_of(d1['id'])
+    assert j['state'] == 'joined' and j['code'] == 'RESTARTING' and 'not added' in j['detail']
+    assert directory.autojoin_waiting()[d1['id']]['reason'] == vd.AFTER_RESTART
+    assert vd.autojoin_round()['joined'] == 0                                   # not before the restart is done
+    g.up = False                                                                # still restarting: no agent
+    _due_now()
+    vd.autojoin_round()
+    j = directory.join_of(d1['id'])
+    assert j['state'] == 'joined' and d1['id'] in directory.autojoin_waiting()  # stays joined, asked again
+    g.up = True
+    g.out = 'sid=S-1-5-21-111\ndomain=moavi.lan\ncomputer=MD-{vmid}\njoined=1\nrdp_group=1\n'
+    _due_now()
+    vd.autojoin_round()
+    j = directory.join_of(d1['id'])
+    assert j['state'] == 'joined' and j['code'] == 'OK' and j['detail'] == ''
+    assert directory.autojoin_waiting() == {}
+    assert 'Add-LocalGroupMember' in g.scripts()[-1]
