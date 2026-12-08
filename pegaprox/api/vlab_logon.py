@@ -9,6 +9,8 @@ over RDP with no second sign-in and no stored password (pegaprox/vlab/logon_ca.p
   POST /api/vlab/admin/desktops/<id>/logon-sso/install the Windows module + CA trust, over the guest agent vlab.pool.manage
   GET  /api/vlab/admin/desktops/<id>/logon-sso/status  what the module in the VM says                     vlab.pool.view
   POST /api/vlab/me/desktops/<id>/logon-sso            arm the next RDP sign-in of the signed-in user     vlab.desk
+  GET  /api/vlab/pki/moavi-logon.crl                   the CA's CRL, signed here (no sign-in: Windows     public
+  GET  /api/vlab/pki/moavi-logon-ca.cer                fetches it; nginx serves it over http as /pki/...)  public
 
 The connect routes call arm_for_connect() themselves for pools with desktop_sso on, so the portal's
 .rdp needs nothing more. Arming never blocks a connect: when it fails the desktop's own sign-in
@@ -316,6 +318,28 @@ def arm_for_connect(desk, mgr, node, username, pool):
 
 
 # --- admin -----------------------------------------------------------------------------------
+
+@bp.route('/api/vlab/pki/moavi-logon.crl', methods=['GET'])
+def logon_crl():
+    """Public on purpose: Windows (LSASS, as the machine) fetches the CRL of the KDC certificate's CA
+    at every certificate sign-in. Only public facts: the CA's name and an empty revocation list."""
+    from flask import Response
+    try:
+        der = logon_ca.crl_der()
+    except logon_ca.LogonCAError:
+        return Response(b'', status=404)
+    return Response(der, mimetype='application/pkix-crl', headers={'Cache-Control': 'max-age=600'})
+
+
+@bp.route('/api/vlab/pki/moavi-logon-ca.cer', methods=['GET'])
+def logon_ca_cert():
+    """Public on purpose: the CA certificate (what the desktops trust; no key)."""
+    from flask import Response
+    der = logon_ca.ca_cert_der() if logon_ca.ca_info() else b''
+    if not der:
+        return Response(b'', status=404)
+    return Response(der, mimetype='application/pkix-cert', headers={'Cache-Control': 'max-age=600'})
+
 
 @bp.route('/api/vlab/admin/logon-sso', methods=['GET'])
 @require_auth(perms=['vlab.pool.view'])
@@ -708,6 +732,9 @@ def _install_loop():
         try:
             from pegaprox.core import ha
             if ha.is_active():
+                if not logon_ca.ca_info():
+                    # the bundled DC makes its PKI on its first start, which may come after the engine's
+                    logon_ca.startup_import()
                 install_round()
                 if time.time() - pruned > PRUNE_EVERY:
                     pruned = time.time()

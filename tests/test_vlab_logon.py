@@ -677,3 +677,35 @@ def test_a_failed_ntauth_repair_does_not_stop_the_sign_in(sso, monkeypatch):
     assert vlab_logon.ensure_ntauth(desk, sso['mgr'], 'pve1') == 'failed 5 Access is denied'
     ok, code, _ = vlab_logon.arm(desk, sso['mgr'], 'pve1', 'alice')
     assert ok, code
+
+
+def test_the_engine_serves_its_own_crl_and_ca_without_a_sign_in(sso):
+    """Windows fetches the CRL of the KDC certificate's CA at every certificate sign-in: the engine signs
+    it (it was a file on a hand-started web server on 192.168.0.55, that would have run out)."""
+    client = sso['api'].anon()                                           # nobody signed in
+    r = client.get('/api/vlab/pki/moavi-logon.crl')
+    assert r.status_code == 200 and r.mimetype == 'application/pkix-crl'
+    crl = x509.load_der_x509_crl(r.data)
+    assert crl.is_signature_valid(sso['ca'].public_key()) and crl.issuer == sso['ca'].subject
+    assert len(list(crl)) == 0
+    upd = crl.next_update_utc
+    days = (upd - dt.datetime.now(dt.timezone.utc)).total_seconds() / 86400
+    assert logon_ca.CRL_DAYS - 1 < days <= logon_ca.CRL_DAYS
+    assert logon_ca.crl_der() == r.data                                  # cached
+    later = logon_ca.crl_der(at=dt.datetime.now().timestamp() + logon_ca.CRL_CACHE + 5)
+    assert later != r.data                                               # made again
+    r = client.get('/api/vlab/pki/moavi-logon-ca.cer')
+    assert r.status_code == 200 and x509.load_der_x509_certificate(r.data) == sso['ca']
+
+
+def test_the_crl_url_follows_the_consoles_address_not_a_written_in_one(monkeypatch):
+    monkeypatch.delenv('VLAB_LOGON_CRL_URL', raising=False)
+    monkeypatch.setenv('VLAB_PUBLIC_URL', 'https://desk.example.co.kr:8443/')
+    assert logon_ca.default_crl_url() == 'http://desk.example.co.kr/pki/moavi-logon.crl'
+    monkeypatch.delenv('VLAB_PUBLIC_URL')
+    monkeypatch.setenv('VLAB_HOSTNAME', '10.0.0.5')
+    assert logon_ca.default_crl_url() == 'http://10.0.0.5/pki/moavi-logon.crl'
+    monkeypatch.delenv('VLAB_HOSTNAME')
+    assert logon_ca.default_crl_url() == ''
+    import pathlib
+    assert '192.168.0.55' not in pathlib.Path(logon_ca.__file__).read_text(encoding='utf-8').split('def default_crl_url')[0]

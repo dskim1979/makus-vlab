@@ -38,7 +38,28 @@ OID_MS_UPN = '1.3.6.1.4.1.311.20.2.3'
 DEFAULT_TTL_MIN = 5          # the certificate's life after it is issued
 MAX_TTL_MIN = 30
 BACKDATE_MIN = 5             # notBefore in the past: VM / DC clocks a little off still work
-DEFAULT_CRL_URL = 'http://192.168.0.55:8089/moavi-logon.crl'
+CRL_PATH = '/pki/moavi-logon.crl'   # served over plain http by the console's nginx (Windows reads CRLs without TLS)
+CRL_DAYS = 7                 # nextUpdate of the CRL the engine signs; it is made again every CRL_CACHE seconds
+CRL_CACHE = 3600
+
+
+def default_crl_url():
+    """http://<the console's host>/pki/moavi-logon.crl - the host desktops reach the console by
+    (VLAB_PUBLIC_URL, else VLAB_HOSTNAME); '' when neither is set. (It was 192.168.0.55 written in.)"""
+    from urllib.parse import urlsplit
+    host = ''
+    pub = (os.environ.get('VLAB_PUBLIC_URL') or '').strip()
+    if pub:
+        try:
+            host = urlsplit(pub if '://' in pub else 'https://' + pub).hostname or ''
+        except ValueError:
+            host = ''
+    host = host or (os.environ.get('VLAB_HOSTNAME') or '').strip()
+    if not host:
+        return ''
+    if ':' in host:                          # an IPv6 address
+        host = f'[{host}]'
+    return f'http://{host}{CRL_PATH}'
 
 _SCHEMA = (
     # the CA: its certificate and its key, sealed
@@ -129,7 +150,7 @@ def config():
     gws = [x for x in (r.get('gateway_ips') or '').split(',') if x] or _env_gateways()
     ca = ca_info()
     return {
-        'crl_url': r.get('crl_url') or os.environ.get('VLAB_LOGON_CRL_URL') or DEFAULT_CRL_URL,
+        'crl_url': r.get('crl_url') or os.environ.get('VLAB_LOGON_CRL_URL') or default_crl_url(),
         'gateway_ips': gws,
         'ttl_min': int(r.get('ttl_min') or DEFAULT_TTL_MIN),
         'allow_admins': bool(r.get('allow_admins')),
@@ -299,6 +320,47 @@ def _ca_key():
         raise LogonCAError('the sealed CA key cannot be opened', 'CA_SEAL')
     from cryptography import x509
     return x509.load_pem_x509_certificate(r['cert_pem'].encode()), key
+
+
+_crl = {'at': 0.0, 'ca': '', 'der': b''}
+
+
+def crl_der(at=None):
+    """The CA's CRL (DER), signed here: nothing revoked - a sign-in certificate lives minutes, and the
+    KDC certificate is replaced, not revoked - valid CRL_DAYS, made again every CRL_CACHE seconds.
+    Windows checks it for the KDC certificate at every certificate sign-in: an expired or unreachable
+    CRL fails the sign-in. Raises LogonCAError without a CA."""
+    import time as _time
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    at = _time.time() if at is None else at
+    info = ca_info()
+    if not info:
+        raise LogonCAError('no logon CA in the engine', 'CA_MISSING')
+    with _lock:
+        if _crl['der'] and _crl['ca'] == info['sha256'] and at - _crl['at'] < CRL_CACHE:
+            return _crl['der']
+    ca_cert, ca_key = _ca_key()
+    t = _dt.datetime.fromtimestamp(at, _dt.timezone.utc).replace(microsecond=0)
+    crl = (x509.CertificateRevocationListBuilder()
+           .issuer_name(ca_cert.subject)
+           .last_update(t - _dt.timedelta(minutes=BACKDATE_MIN))
+           .next_update(t + _dt.timedelta(days=CRL_DAYS))
+           .add_extension(x509.CRLNumber(int(at)), critical=False)
+           .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
+           .sign(ca_key, hashes.SHA256()))
+    from cryptography.hazmat.primitives import serialization
+    der = crl.public_bytes(serialization.Encoding.DER)
+    with _lock:
+        _crl.update(at=at, ca=info['sha256'], der=der)
+    return der
+
+
+def ca_cert_der():
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    pem = ca_cert_pem()
+    return x509.load_pem_x509_certificate(pem.encode()).public_bytes(serialization.Encoding.DER) if pem else b''
 
 
 # --- issuing -----------------------------------------------------------------------------------
