@@ -180,6 +180,31 @@ def ha_extra(cluster_id):
                     'waiting': len(hadrs.ha_waiting())})
 
 
+_SCREENS = ('vncproxy', 'spiceproxy')      # an open console is a task too, but changes no state
+
+
+def power_to_keep(mgr, node, vmid):
+    """'started' or 'stopped' as the VM is right now, None while that is not certain (its node does
+    not answer, it is locked, a task such as its start is under way). HA enforces the state it is
+    given: 'stopped' taken from the cached list shut down a VM that had just been started."""
+    if not node:
+        return None
+    base = f"https://{mgr.host}:{mgr.api_port}/api2/json/nodes/{node}"
+    try:
+        # the tasks first: a start that ends between the two reads then shows as running
+        r = mgr._api_get(f'{base}/tasks', params={'vmid': int(vmid), 'source': 'active'})
+        if r.status_code != 200 or any(not t.get('endtime') and t.get('type') not in _SCREENS for t in r.json().get('data') or []):
+            return None
+        r = mgr._api_get(f'{base}/qemu/{int(vmid)}/status/current')
+        vm = (r.json().get('data') or {}) if r.status_code == 200 else {}
+    except Exception as e:
+        logging.warning(f'[VLAB] HA: state of VM {vmid} on {node} unreadable: {e}')
+        return None
+    if vm.get('lock'):
+        return None
+    return {'running': 'started', 'stopped': 'stopped'}.get(vm.get('status'))
+
+
 @bp.route('/api/vlab/admin/clusters/<cluster_id>/ha/pool', methods=['POST'])
 @require_auth(perms=['vlab.pool.manage', 'ha.config'])
 def ha_pool(cluster_id):
@@ -208,7 +233,10 @@ def ha_pool(cluster_id):
             failed.append({'vmid': vmid, 'name': d['name'], 'error': 'Access denied'})
             continue
         if action == 'add':
-            state = 'started' if (live.get(vmid) or {}).get('status') == 'running' else 'stopped'
+            state = power_to_keep(mgr, (live.get(vmid) or {}).get('node'), vmid)
+            if not state:
+                failed.append({'vmid': vmid, 'name': d['name'], 'error': 'The VM is busy or not on the cluster - try again shortly'})
+                continue
             r = mgr.add_vm_to_proxmox_ha(vmid, 'vm', None, 1, 1, state, f"MOAVI Desk pool {pool['name']}"[:200])
         else:
             r = mgr.remove_vm_from_proxmox_ha(vmid, 'vm')
@@ -321,13 +349,22 @@ def ha_tick(limit=10):
                 hadrs.later(desk['id'], attempts, 60)
             continue
         vm = core._vm_states(desk['cluster_id']).get(int(desk['vmid'])) or {}
-        state = 'started' if vm.get('status') == 'running' else 'stopped'
+        state = power_to_keep(mgr, vm.get('node'), desk['vmid'])
+        if not state:              # busy (being started, moved, backed up) or gone: not now
+            if attempts >= 60:
+                hadrs.done(desk['id'])
+            else:
+                hadrs.later(desk['id'], attempts, 60)
+            continue
         # a leader that lost its lease starts no new step (design 5.2)
         if not ha.confirm_step(f"HA for desktop {desk['vm_type']}/{desk['vmid']} by pool policy"):
             return
         r = mgr.add_vm_to_proxmox_ha(int(desk['vmid']), 'vm', None, 1, 1, state, f"MOAVI Desk pool {pool['name']}"[:200])
         if isinstance(r, dict) and (r.get('success') or 'already' in str(r.get('error') or '').lower()):
             hadrs.done(desk['id'])
+            if not store.get_desktop(desk['id']):      # deleted meanwhile: no entry without its VM
+                mgr.remove_vm_from_proxmox_ha(int(desk['vmid']), 'vm')
+                continue
             log_audit('system', 'ha.vm_added', f"Desktop {desk['name']} (VM {desk['vmid']}) added to HA by pool policy",
                       cluster=core._cluster_name(desk['cluster_id'], mgr))
         elif attempts >= hadrs.HA_MAX_ATTEMPTS:
