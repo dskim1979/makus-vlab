@@ -1413,6 +1413,16 @@ def test_white_label_images(branding):
 
 # --- backup (the core's backup routes, reached per desktop and pool) -----------------
 
+OWN_UUID = '11111111-2222-3333-4444-555555555555'
+OLD_UUID = '99999999-2222-3333-4444-555555555555'
+
+
+def _backup_config(line, status=200):
+    from types import SimpleNamespace
+    text = f"boot: order=scsi0\n{line}\n\n[snap]\nsmbios1: uuid=00000000-0000-0000-0000-000000000000\n"
+    return SimpleNamespace(status_code=status, json=lambda: {'data': text}, text='')
+
+
 @pytest.fixture
 def backups(connectable, monkeypatch):
     import pegaprox.api.storage as core_storage
@@ -1425,6 +1435,11 @@ def backups(connectable, monkeypatch):
             calls.append((name, args, request.get_json(silent=True)))
             return jsonify(answer if answer is not None else {'success': True, 'task': 'UPID:x'})
         return f
+    from pegaprox.api import vlab as vlab_api
+    from pegaprox.globals import cluster_managers
+    vlab_api._backup_uuids.clear()
+    cluster_managers[CID].get_vm_config.return_value = {'success': True, 'config': {'raw': {'smbios1': f'uuid={OWN_UUID}'}}}
+    cluster_managers[CID]._api_get.side_effect = lambda url, **k: _backup_config(f'smbios1: uuid={OWN_UUID}')
     monkeypatch.setattr(core_vms, 'get_vm_backups', fake('list', {'backups': [{'volid': 'pbs:backup/vm/300/2026-10-16T01:00:00Z'}]}))
     monkeypatch.setattr(core_vms, 'create_vm_backup', fake('create'))
     monkeypatch.setattr(core_vms, 'restore_vm_backup', fake('restore'))
@@ -1459,6 +1474,29 @@ def test_a_restore_goes_back_into_the_same_desktop(backups):
     assert calls[-1][0] == 'restore' and calls[-1][1] == (CID, 'pve1', 'qemu', 300)
     assert store.get_desktop(desk['id'])['base_snap'] == ''              # the snapshots went with the restore
     assert admin.delete(f"/api/vlab/admin/desktops/{desk['id']}/backups/pbs:backup/vm/999/x").status_code == 400
+
+
+def test_a_backup_of_an_earlier_vm_with_the_same_vmid_is_marked_and_not_restored(backups):
+    from pegaprox.globals import cluster_managers
+    (admin, _, _, _, desk, _), calls = backups
+    mgr = cluster_managers[CID]
+    base = f"/api/vlab/admin/desktops/{desk['id']}/backups"
+    assert admin.get(base).get_json()['backups'][0]['other_vm'] is False
+    assert mgr._api_get.call_args[1]['params'] == {'volume': 'pbs:backup/vm/300/2026-10-16T01:00:00Z'}
+
+    mgr._api_get.side_effect = lambda url, **k: _backup_config(f'smbios1: uuid={OLD_UUID},serial=1')
+    assert admin.get(base).get_json()['backups'][0]['other_vm'] is False          # read once, kept
+    r = admin.post(f'{base}/restore', json={'volid': 'pbs:backup/vm/300/old', 'force': True})
+    assert r.status_code == 409 and r.get_json()['code'] == 'OTHER_VM'
+    assert admin.delete(f'{base}/pbs:backup/vm/300/old').status_code == 200        # it can be cleaned up
+
+    mgr._api_get.side_effect = lambda url, **k: _backup_config('', status=500)     # unreadable: nothing is overwritten
+    r = admin.post(f'{base}/restore', json={'volid': 'pbs:backup/vm/300/broken'})
+    assert r.status_code == 502 and r.get_json()['code'] == 'BACKUP_UNREADABLE'
+    assert 'restore' not in [c[0] for c in calls]
+
+    mgr._api_get.side_effect = lambda url, **k: _backup_config('name: plain')      # no uuid inside: nothing to compare
+    assert admin.post(f'{base}/restore', json={'volid': 'pbs:backup/vm/300/plain'}).status_code == 200
 
 
 def test_pool_backup_jobs_name_the_pools_desktops(backups):

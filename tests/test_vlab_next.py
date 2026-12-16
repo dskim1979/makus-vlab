@@ -1042,9 +1042,16 @@ def test_desktop_template_and_delete_leave_the_pool(env, monkeypatch):
 
     other = store.add_desktop(store.get_pool(desk['pool_id']), 'pve2', 301, 'lab-win11-02')
     store.set_assignment(other['id'], 'alice')
+    mgr._api_post.return_value = type('R', (), {'status_code': 500, 'text': 'unable to create template, because VM contains snapshots'})()
+    r = admin.post(f"/api/vlab/admin/desktops/{other['id']}/template")
+    assert r.status_code == 409 and r.get_json()['code'] == 'HAS_SNAPSHOTS' and store.get_desktop(other['id'])
     mgr._api_post.return_value = type('R', (), {'status_code': 200, 'text': ''})()
+    mgr.get_proxmox_ha_resources.return_value = [{'sid': 'vm:300'}, {'sid': 'vm:301'}]
+    mgr.remove_vm_from_proxmox_ha.return_value = {'success': True}
     r = admin.post(f"/api/vlab/admin/desktops/{other['id']}/template")
     assert r.status_code == 200, r.get_json()
+    mgr.remove_vm_from_proxmox_ha.assert_called_once_with(301, 'vm')                  # a template never runs
+    mgr.remove_vm_from_proxmox_ha.reset_mock()
     assert mgr._api_post.call_args[0][0].endswith('/nodes/pve2/qemu/301/template')
     assert store.get_desktop(other['id']) is None and acl == [(301, 'alice', False)]
 
@@ -1055,9 +1062,28 @@ def test_desktop_template_and_delete_leave_the_pool(env, monkeypatch):
     get_db().save_vm_acl(CID, '300', {'users': ['alice'], 'permissions': [], 'inherit_role': True})
     r = admin.delete(f'{base}/vm', json={'confirm_name': 'lab-win11-01', 'force': True})
     assert r.status_code == 200, r.get_json()
+    mgr.remove_vm_from_proxmox_ha.assert_called_once_with(300, 'vm')                  # no HA entry is left behind
     assert mgr.delete_vm.call_args[0][:3] == ('pve1', 300, 'qemu') and mgr.delete_vm.call_args[1] == {'purge': True}
     assert store.get_desktop(desk['id']) is None
     assert '300' not in (get_db().get_all_vm_acls().get(CID) or {})
+
+
+def test_template_delete(env):
+    _, mgr, admin, alice, viewer, desk = _vm_env(env)
+    store.set_pool_settings(desk['pool_id'], {'templates': [900, 901]})
+    mgr.get_proxmox_ha_resources.return_value = []
+    url = f'/api/vlab/admin/clusters/{CID}/templates/900'
+    assert viewer.delete(url, json={'confirm_name': 'tpl-ubuntu'}).status_code == 403
+    assert admin.delete(url, json={'confirm_name': 'tpl'}).status_code == 400
+    assert admin.delete(f'/api/vlab/admin/clusters/{CID}/templates/300', json={'confirm_name': 'lab-win11-01'}).status_code == 404
+    assert not mgr.delete_vm.called
+    mgr.delete_vm.return_value = {'success': False, 'error': "base volume 'x' is still in use by linked cloned volumes"}
+    r = admin.delete(url, json={'confirm_name': 'tpl-ubuntu'})
+    assert r.status_code == 409 and r.get_json()['code'] == 'HAS_CLONES'
+    mgr.delete_vm.return_value = {'success': True}
+    assert admin.delete(url, json={'confirm_name': 'tpl-ubuntu'}).status_code == 200
+    assert mgr.delete_vm.call_args[0] == ('pve1', 900, 'qemu')
+    assert store.get_pool(desk['pool_id'])['settings']['templates'] == [901]
 
 
 def test_admin_console_is_audited(env, monkeypatch):
@@ -1229,6 +1255,10 @@ def test_proxmox_ha_resources_and_groups(env, monkeypatch):
     assert mgr.add_vm_to_proxmox_ha.call_args[0] == (301, 'vm', None, 3, 1, 'started', '라이선스 서버')
     assert admin.delete(f'{base}/resources/300').status_code == 200
     assert mgr.remove_vm_from_proxmox_ha.call_args[0] == (300, 'vm')
+    mgr.get_proxmox_ha_resources.return_value = [{'sid': 'vm:777'}]
+    assert admin.delete(f'{base}/resources/777').status_code == 200                              # its VM is gone
+    assert mgr.remove_vm_from_proxmox_ha.call_args[0] == (777, 'vm')
+    assert admin.delete(f'{base}/resources/778').status_code == 404
 
     seen = {}
 

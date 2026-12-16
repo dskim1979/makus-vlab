@@ -3409,6 +3409,50 @@ def build_console(cluster_id, vmid):
                     'name': vm.get('name') or f'vm-{vmid}'})
 
 
+def _template_refused(resp):
+    text = str(getattr(resp, 'text', '') or '')
+    if 'contains snapshots' in text:
+        return jsonify({'error': 'The VM has snapshots - delete them first', 'code': 'HAS_SNAPSHOTS'}), 409
+    return _bad(f"Proxmox refused: {text[:200]}", 502)
+
+
+@bp.route('/api/vlab/admin/clusters/<cluster_id>/templates/<int:vmid>', methods=['DELETE'])
+@require_auth(perms=['vlab.pool.manage', 'vm.delete'])
+def template_delete(cluster_id, vmid):
+    """{confirm_name} - delete a Proxmox template and its disks. Desktops that are full copies of it
+    stay; Proxmox itself refuses while a linked clone still needs its disks."""
+    from pegaprox.api.vms import _require_vm_access
+    mgr, err = _build_target(cluster_id)
+    if err:
+        return err
+    vm = core._vm_states(cluster_id).get(vmid)
+    if not vm or not vm.get('template') or vm.get('type') not in ('qemu', 'lxc'):
+        return _bad('No such template on the cluster', 404)
+    denied = _require_vm_access(cluster_id, vmid, 'vm.delete', vm['type'])   # per-VM ACLs, as the core routes
+    if denied:
+        return denied
+    name = vm.get('name') or f'tpl-{vmid}'
+    if str(_body().get('confirm_name') or '') != name:
+        return _bad("confirm_name must be the template's name")
+    node = vm.get('node') or ''
+    if not _NODE_RE.fullmatch(node):
+        return _bad('The template has no node', 502)
+    r = mgr.delete_vm(node, vmid, vm['type'], purge=True)
+    if isinstance(r, dict) and re.search(r'linked clone|in use by|has children', str(r.get('error') or ''), re.I):
+        return jsonify({'error': 'A linked clone still uses this template', 'code': 'HAS_CLONES'}), 409
+    failed = _failed(r, 'delete')
+    if failed:
+        return failed
+    for p in store.list_pools():             # a later template on this VMID is not the one these pools came from
+        s = p.get('settings') or {}
+        if p['cluster_id'] == cluster_id and vmid in (s.get('templates') or []):
+            store.set_pool_settings(p['id'], dict(s, templates=[t for t in s['templates'] if t != vmid]))
+    _ha_forget(mgr, cluster_id, vmid, vm['type'])
+    log_audit(_user(), 'vm.deleted', f"vLAB: template '{name}' ({vm['type']}/{vmid}) deleted from {node}", get_client_ip(),
+              cluster=core._cluster_name(cluster_id, mgr))
+    return jsonify({'success': True})
+
+
 @bp.route('/api/vlab/admin/clusters/<cluster_id>/vms/<int:vmid>/template', methods=['POST'])
 @require_auth(perms=['vlab.pool.manage', 'vm.template'])
 def build_make_template(cluster_id, vmid):
@@ -3435,7 +3479,8 @@ def build_make_template(cluster_id, vmid):
         return _bad('The VM has no node', 502)
     resp = mgr._api_post(f"https://{mgr.host}:{mgr.api_port}/api2/json/nodes/{node}/qemu/{vmid}/template")
     if resp is None or getattr(resp, 'status_code', 0) != 200:
-        return _bad(f"Proxmox refused: {str(getattr(resp, 'text', '') or '')[:200]}", 502)
+        return _template_refused(resp)
+    _ha_forget(mgr, cluster_id, vmid, 'qemu')      # a template never runs
     try:
         upid = (resp.json() or {}).get('data')
     except Exception:
@@ -3810,7 +3855,8 @@ def desktop_vm(desktop_id):
     if desk['vm_type'] == 'qemu' and vm.get('status') == 'running':
         try:   # the guest agent's addresses (IPv4 first); none without an agent
             got = mgr._fetch_qemu_ips(node, int(desk['vmid']))
-            ips = [str(x) for x in got][:8] if isinstance(got, list) else []
+            ips = [str(x) for x in got] if isinstance(got, list) else []
+            ips = sorted(ips, key=lambda x: x.lower().startswith(('169.254.', 'fe80:')))[:8]   # link-local ones last
         except Exception as e:
             logging.debug(f'[VLAB] ips of {desk["vmid"]}: {e}')
     view.update({'desktop_id': desk['id'], 'pool_id': desk['pool_id'], 'base_snap': desk.get('base_snap') or '',
@@ -4148,12 +4194,33 @@ def desktop_to_template(desktop_id):
         return _bad('The VM has no node', 502)
     resp = mgr._api_post(f"https://{mgr.host}:{mgr.api_port}/api2/json/nodes/{node}/qemu/{int(desk['vmid'])}/template")
     if resp is None or getattr(resp, 'status_code', 0) != 200:
-        return _bad(f"Proxmox refused: {str(getattr(resp, 'text', '') or '')[:200]}", 502)
+        return _template_refused(resp)
+    _ha_forget(mgr, desk['cluster_id'], int(desk['vmid']), 'qemu')      # a template never runs
     if not _leave_pool(desk):
         return _bad('The VM is a template now, but the VM access list was unavailable - take the desktop out of the pool', 503)
     log_audit(_user(), 'vm.template', f"vLAB: desktop '{desk['name']}' (qemu/{desk['vmid']}) made a template, out of its pool",
               get_client_ip())
     return jsonify({'success': True, 'vmid': int(desk['vmid'])})
+
+
+def _ha_kind(mgr, vmid):
+    """'vm' or 'ct' when Proxmox HA has an entry for this VMID, else None."""
+    got = mgr.get_proxmox_ha_resources()
+    sids = {str(r.get('sid') or '') for r in got if isinstance(r, dict)} if isinstance(got, list) else set()
+    return next((k for k in ('vm', 'ct') if f'{k}:{int(vmid)}' in sids), None)
+
+
+def _ha_forget(mgr, cluster_id, vmid, vm_type):
+    """A deleted guest's HA entry goes too: left behind it stays an error on the HA page, and the
+    next guest on this VMID would come under HA with it."""
+    try:
+        kind = _ha_kind(mgr, vmid)
+        if kind == ('vm' if vm_type == 'qemu' else 'ct'):
+            r = mgr.remove_vm_from_proxmox_ha(vmid, kind)
+            if not (isinstance(r, dict) and r.get('success')):
+                logging.warning(f"[VLAB] {kind}:{vmid} deleted but still in HA: {str((r or {}).get('error'))[:200]}")
+    except Exception as e:
+        logging.warning(f'[VLAB] HA entry of deleted {vm_type}/{vmid} in {cluster_id}: {e}')
 
 
 @bp.route('/api/vlab/admin/desktops/<desktop_id>/vm', methods=['DELETE'])
@@ -4182,6 +4249,7 @@ def desktop_vm_delete(desktop_id):
         return e
     store.remove_desktop(desk['id'])
     catalog.forget_desktop_version(desk['id'])
+    _ha_forget(mgr, desk['cluster_id'], int(desk['vmid']), desk['vm_type'])
     try:
         # a recycled VMID must not inherit the old grants (as the core delete route does)
         if get_db().delete_vm_acl(desk['cluster_id'], int(desk['vmid'])):
@@ -4649,11 +4717,12 @@ def cluster_ha_add(cluster_id):
 @bp.route('/api/vlab/admin/clusters/<cluster_id>/ha/resources/<int:vmid>', methods=['DELETE'])
 @require_auth(perms=['vlab.pool.manage', 'ha.config'])
 def cluster_ha_remove(cluster_id, vmid):
-    """The guest leaves Proxmox HA (it keeps running where it is)."""
+    """The guest leaves Proxmox HA (it keeps running where it is); also the entry of a guest that
+    is gone from the cluster."""
     mgr, err = _build_target(cluster_id)
     if err:
         return err
-    kind = _ha_guest(cluster_id, vmid)
+    kind = _ha_guest(cluster_id, vmid) or _ha_kind(mgr, vmid)
     if not kind:
         return _bad('No such VM or container on the cluster', 404)
     from pegaprox.api.vms import _require_vm_access
