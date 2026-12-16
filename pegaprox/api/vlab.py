@@ -1752,14 +1752,86 @@ def pbs_servers():
     return core_pbs.list_pbs_servers()
 
 
+# Proxmox names a backup by VMID only, and a deleted VM's number is given to the next one: the
+# backups it left behind would look like the new VM's. The config inside a backup tells them
+# apart - Proxmox gives every new or cloned VM its own SMBIOS uuid and a restore keeps it.
+_backup_uuids = {}          # (cluster_id, volid) -> uuid ('' when the config has none); a backup never changes
+BACKUP_UUIDS_MAX = 5000
+
+
+def _smbios_uuid(value):
+    m = re.search(r'(?:^|,)uuid=([0-9a-fA-F-]{36})(?:,|$)', str(value or ''))
+    return m.group(1).lower() if m else ''
+
+
+def _backup_uuid(mgr, cluster_id, node, volid):
+    """The SMBIOS uuid of the VM a backup was made of, '' when it has none, None when unreadable."""
+    key = (cluster_id, volid)
+    if key in _backup_uuids:
+        return _backup_uuids[key]
+    try:
+        r = mgr._api_get(f"https://{mgr.host}:{mgr.api_port}/api2/json/nodes/{node}/vzdump/extractconfig",
+                         params={'volume': volid}, timeout=20)
+        text = r.json().get('data') if r.status_code == 200 else None
+    except Exception as e:
+        logging.warning(f"[VLAB] config of backup {volid}: {e}")
+        return None
+    if not isinstance(text, str) or not text.strip():
+        return None
+    uuid = ''
+    for line in text.splitlines():
+        if line.startswith('['):           # the snapshots' own sections follow
+            break
+        if line.startswith('smbios1:'):
+            uuid = _smbios_uuid(line.split(':', 1)[1].strip())
+    if len(_backup_uuids) >= BACKUP_UUIDS_MAX:
+        _backup_uuids.clear()
+    _backup_uuids[key] = uuid
+    return uuid
+
+
+def _backup_owner_check(desk, node):
+    """volid -> True (a backup of this very VM, or nothing to compare), False (of another VM that
+    had this VMID before), None (its config could not be read)."""
+    mgr = cluster_managers.get(desk['cluster_id'])
+    mine = ''
+    if mgr is not None and desk['vm_type'] == 'qemu':
+        r = mgr.get_vm_config(node, int(desk['vmid']), 'qemu')
+        if not isinstance(r, dict) or not r.get('success'):
+            return lambda volid: None
+        raw = (r.get('config') or {}).get('raw')
+        mine = _smbios_uuid(raw.get('smbios1')) if isinstance(raw, dict) else ''
+
+    def check(volid):
+        if not mine:
+            return True
+        theirs = _backup_uuid(mgr, desk['cluster_id'], node, volid)
+        return None if theirs is None else (not theirs or theirs == mine)
+    return check
+
+
 @bp.route('/api/vlab/admin/desktops/<desktop_id>/backups', methods=['GET'])
 @require_auth(perms=['vlab.pool.view'])
 def desktop_backups(desktop_id):
+    """The core's list for the desktop's VMID; other_vm: true marks a backup of an earlier VM that
+    had the same VMID (shown so it can be cleaned up, never restored here)."""
+    from concurrent.futures import ThreadPoolExecutor
     from pegaprox.api import vms as core_vms
     desk, node, err = _desk_vm(desktop_id)
     if err:
         return err
-    return core_vms.get_vm_backups(desk['cluster_id'], node, desk['vm_type'], int(desk['vmid']))
+    resp = core_vms.get_vm_backups(desk['cluster_id'], node, desk['vm_type'], int(desk['vmid']))
+    body = _core_body(resp)
+    rows = body if isinstance(body, list) else (body or {}).get('backups') if isinstance(body, dict) else None
+    rows = [r for r in rows or [] if isinstance(r, dict) and r.get('volid')]
+    if not rows:
+        return resp
+    check = _backup_owner_check(desk, node)
+    with ThreadPoolExecutor(max_workers=min(6, len(rows))) as ex:
+        own = list(ex.map(check, [str(r['volid']) for r in rows]))
+    for r, o in zip(rows, own):
+        r['other_vm'] = o is False
+    return jsonify(body)
 
 
 @bp.route('/api/vlab/admin/desktops/<desktop_id>/backups', methods=['POST'])
@@ -1796,6 +1868,12 @@ def desktop_restore(desktop_id):
         return _bad("volid must be a backup of this desktop", 400)
     if not data.get('force') and desk['id'] in store.open_session_desktops():
         return jsonify({'error': 'Someone is connected to this desktop', 'code': 'IN_USE'}), 409
+    own = _backup_owner_check(desk, node)(volid)
+    if own is False:
+        return jsonify({'error': 'This backup is of another VM that had the same VMID before', 'code': 'OTHER_VM'}), 409
+    if own is None:
+        return jsonify({'error': "The backup's config could not be read, so nothing was restored - check the backup storage",
+                        'code': 'BACKUP_UNREADABLE'}), 502
     resp = core_vms.restore_vm_backup(desk['cluster_id'], node, desk['vm_type'], int(desk['vmid']))
     r = resp[0] if isinstance(resp, tuple) else resp
     if getattr(r, 'status_code', 200) == 200:
