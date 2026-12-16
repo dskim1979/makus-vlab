@@ -1046,8 +1046,12 @@ def test_desktop_template_and_delete_leave_the_pool(env, monkeypatch):
     r = admin.post(f"/api/vlab/admin/desktops/{other['id']}/template")
     assert r.status_code == 409 and r.get_json()['code'] == 'HAS_SNAPSHOTS' and store.get_desktop(other['id'])
     mgr._api_post.return_value = type('R', (), {'status_code': 200, 'text': ''})()
+    mgr.get_proxmox_ha_resources.return_value = [{'sid': 'vm:300'}, {'sid': 'vm:301'}]
+    mgr.remove_vm_from_proxmox_ha.return_value = {'success': True}
     r = admin.post(f"/api/vlab/admin/desktops/{other['id']}/template")
     assert r.status_code == 200, r.get_json()
+    mgr.remove_vm_from_proxmox_ha.assert_called_once_with(301, 'vm')                  # a template never runs
+    mgr.remove_vm_from_proxmox_ha.reset_mock()
     assert mgr._api_post.call_args[0][0].endswith('/nodes/pve2/qemu/301/template')
     assert store.get_desktop(other['id']) is None and acl == [(301, 'alice', False)]
 
@@ -1056,8 +1060,6 @@ def test_desktop_template_and_delete_leave_the_pool(env, monkeypatch):
     r = admin.delete(f'{base}/vm', json={'confirm_name': 'lab-win11-01'})
     assert r.status_code == 409 and r.get_json()['code'] == 'IN_USE'
     get_db().save_vm_acl(CID, '300', {'users': ['alice'], 'permissions': [], 'inherit_role': True})
-    mgr.get_proxmox_ha_resources.return_value = [{'sid': 'vm:300'}, {'sid': 'vm:301'}]
-    mgr.remove_vm_from_proxmox_ha.return_value = {'success': True}
     r = admin.delete(f'{base}/vm', json={'confirm_name': 'lab-win11-01', 'force': True})
     assert r.status_code == 200, r.get_json()
     mgr.remove_vm_from_proxmox_ha.assert_called_once_with(300, 'vm')                  # no HA entry is left behind

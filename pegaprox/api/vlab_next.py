@@ -3480,6 +3480,7 @@ def build_make_template(cluster_id, vmid):
     resp = mgr._api_post(f"https://{mgr.host}:{mgr.api_port}/api2/json/nodes/{node}/qemu/{vmid}/template")
     if resp is None or getattr(resp, 'status_code', 0) != 200:
         return _template_refused(resp)
+    _ha_forget(mgr, cluster_id, vmid, 'qemu')      # a template never runs
     try:
         upid = (resp.json() or {}).get('data')
     except Exception:
@@ -4194,6 +4195,7 @@ def desktop_to_template(desktop_id):
     resp = mgr._api_post(f"https://{mgr.host}:{mgr.api_port}/api2/json/nodes/{node}/qemu/{int(desk['vmid'])}/template")
     if resp is None or getattr(resp, 'status_code', 0) != 200:
         return _template_refused(resp)
+    _ha_forget(mgr, desk['cluster_id'], int(desk['vmid']), 'qemu')      # a template never runs
     if not _leave_pool(desk):
         return _bad('The VM is a template now, but the VM access list was unavailable - take the desktop out of the pool', 503)
     log_audit(_user(), 'vm.template', f"vLAB: desktop '{desk['name']}' (qemu/{desk['vmid']}) made a template, out of its pool",
