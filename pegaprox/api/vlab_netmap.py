@@ -189,7 +189,9 @@ def cluster_map(cluster_id):
         sid = pol.get('net_segment') or ''
         info = {d['id']: info_all[d['id']] for d in read if d['id'] in info_all}
         applied = {r['desktop_id'] for r in netiso.applied_rows(pool_id=p['id'])}
-        live = (_live_group(mgr, p['id'], pol, groups) if iso and mgr else 'off' if not iso else 'unknown')
+        # what 네트워크 격리 writes: rules naming a pool that is gone left out (rule_pool_missing tells of them)
+        known = vlab_netiso._known_peers(p, pol)
+        live = (_live_group(mgr, p['id'], known, groups) if iso and mgr else 'off' if not iso else 'unknown')
         seg = segs.get(sid)
         bridges = sorted({i['bridge'] for i in info.values() if i['bridge']})
         fw_off = [d['name'] for d in read if iso and info.get(d['id']) and not info[d['id']]['error']
@@ -202,7 +204,7 @@ def cluster_map(cluster_id):
             'id': p['id'], 'name': p['name'], 'type': p.get('type') or '',
             'isolation': iso, 'peers': bool(pol.get('net_peers')), 'egress': pol.get('net_egress') or 'any',
             'segment': sid, 'from_bridge': pol.get('net_segment_from') or '',
-            'rules': rule_view(p['id'], pol) if iso else [], 'live': live,
+            'rules': rule_view(p['id'], known) if iso else [], 'live': live,
             'bridges': bridges,
             'desktops': {'total': len(desks), 'read': len(read), 'isolated': len([d for d in desks if d['id'] in applied]),
                          'fw_off': len(fw_off), 'on_segment': len(on_seg),
