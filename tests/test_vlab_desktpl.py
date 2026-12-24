@@ -314,6 +314,21 @@ def test_a_windows_build_ends_as_a_template_and_keeps_no_password(lab, db):
     assert pw not in joined                                           # never on a command line
 
 
+def test_a_builds_windows_product_key_is_not_shown(lab):
+    # the options of a build went out as they were: the licence key to anyone with vlab.pool.view
+    admin, node, agent, started, dt = lab
+    r = admin.post(f'/api/vlab/admin/clusters/{CID}/desktop-templates/office/build',
+                   json={'node': 'pve1', 'storage': 'local-lvm', 'windows_iso': 'ceph-fs:iso/Win11.iso',
+                         'virtio_iso': 'ceph-fs:iso/virtio-win.iso', 'product_key': 'WX4NM-KYWYW-QJJR4-XV3QB-6VM33'})
+    assert r.status_code == 202, r.get_json()
+    bid = r.get_json()['build']['id']
+    _go(started)
+    assert any('WX4NM-KYWYW-QJJR4-XV3QB-6VM33' in v for v in node.files.values())     # it is on the answer CD
+    for body in (admin.get(f'/api/vlab/admin/desktop-templates/builds/{bid}').get_json(),
+                 admin.get('/api/vlab/admin/desktop-templates').get_json()):
+        assert 'WX4NM-KYWYW' not in json.dumps(body) and '6VM33' in json.dumps(body)
+
+
 def test_cancel_stops_after_the_step(lab):
     admin, node, agent, started, dt = lab
     agent['answers'][:] = ['stage update']
