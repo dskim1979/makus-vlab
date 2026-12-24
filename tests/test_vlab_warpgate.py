@@ -1707,3 +1707,29 @@ def test_a_fold_that_fails_never_stops_the_start(env, fake_wg, oidc_on, monkeypa
     monkeypatch.setattr(wg, '_api', api)
     assert wg.merge_stray_users(cfg) == 0
     assert 'could not fold user' in caplog.text and wg._state('identities_merged') is None   # tried again next start
+
+
+# --- a disabled, expired or deleted portal account keeps no way in through the gateway ----------
+
+def test_a_disabled_or_deleted_account_loses_its_gateway_access(env, fake_wg, oidc_on, monkeypatch):
+    """alice registered her own SSH key at Warpgate (native SSH, VS Code). Disabled in the portal, her
+    key still opened every target of the moavi-desk role; deleted, her Warpgate user kept key and role."""
+    import functools
+    api, _, admin, _, _ = env
+    _configure(admin)
+    cfg = wg.config(secret=True)
+    role = wg.ensure_role(cfg)
+    wg.add_user_key(cfg, 'alice', 'laptop', 'ssh-ed25519 AAAAalice alice@pc', role)
+    uid = fake_wg.users['moavi-alice']
+    fake_wg.user_roles[uid].append('role-ops')                      # one an administrator gave by hand stays
+    other = wg.ensure_user(cfg, 'bob', role)
+    monkeypatch.setattr(wg, 'account_closed', functools.partial(wg.account_closed, background=False))
+    assert admin.put('/api/vlab/admin/users/alice', json={'enabled': False}).status_code == 200
+    assert fake_wg.user_roles[uid] == ['role-ops'] and len(fake_wg.keys[uid]) == 1     # keys kept for later
+    assert fake_wg.user_roles[other] == [role]
+    wg.ensure_user(cfg, 'alice', role)                               # usable again: a connect gives the role back
+    assert role in fake_wg.user_roles[uid]
+    assert admin.delete('/api/vlab/admin/users/alice').status_code == 200
+    assert role not in fake_wg.user_roles[uid] and fake_wg.keys[uid] == [] and fake_wg.sso.get(uid, []) == []
+    assert fake_wg.user_roles[other] == [role]
+    assert wg.revoke_user(cfg, 'nobody') is False

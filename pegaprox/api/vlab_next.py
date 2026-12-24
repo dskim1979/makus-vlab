@@ -409,6 +409,9 @@ def update_account(username):
         if isinstance(data.get('enabled'), bool) and data['enabled'] != was:
             from pegaprox.api.vlab_notices import account_security
             account_security(username, 'enabled' if data['enabled'] else 'disabled', _user())
+            if not data['enabled']:
+                from pegaprox.vlab import warpgate as wg
+                wg.account_closed(username)      # its own SSH keys at the gateway reach nothing any more
     if 'department_id' in data:
         catalog.set_department(username, data['department_id'] or None)
         log_audit(_user(), 'vlab.department.member', f"{username} -> {data['department_id'] or '(none)'}", get_client_ip())
@@ -434,6 +437,8 @@ def delete_account(username):
         from pegaprox.vlab import notices
         notices.forget_user(username)
         directory.after_delete(username)
+        from pegaprox.vlab import warpgate as wg
+        wg.account_closed(username, deleted=True)
     return resp
 
 
