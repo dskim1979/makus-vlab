@@ -408,3 +408,19 @@ def test_a_download_the_desktop_cannot_start_is_a_clear_error_not_an_empty_200(e
         nxt._agent_run = real
     assert r.status_code == 502 and r.get_json()['code'] == 'NO_AGENT'
     assert df.db().query_one("SELECT * FROM vlab_desktop_file_log WHERE direction = 'down'")['result'] == 'failed'
+
+
+def test_the_daily_quota_day_starts_at_local_midnight(api):
+    """'Per day' is the server's day (the users'), not UTC's: in Korea a UTC day would start at 09:00,
+    so yesterday evening's transfers counted against this morning and this morning's 08:00 ones not."""
+    from datetime import datetime, timedelta, timezone
+    df.db().execute("DELETE FROM vlab_desktop_file_log WHERE username = 'quota-day'")
+    midnight = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+
+    def row(when, size):
+        df.db().execute('INSERT INTO vlab_desktop_file_log (id, ts, username, desktop_id, path, size, direction, result) '
+                        "VALUES (?, ?, 'quota-day', 'd', 'x', ?, 'up', 'ok')",
+                        (f'qd{size}', when.astimezone(timezone.utc).isoformat(timespec='seconds'), size))
+    row(midnight - timedelta(minutes=1), 1000)        # yesterday, local time
+    row(min(midnight + timedelta(seconds=1), datetime.now().astimezone()), 7)   # today, local time
+    assert df._today_bytes('quota-day') == 7

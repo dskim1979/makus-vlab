@@ -84,9 +84,9 @@ class FakeSDN:
             return Resp(list(self.subnets.get(m.group(1), {}).values()))
         if p == '/cluster/sdn/ipams/pve/status':
             return Resp(self.ips)
-        m = re.match(r'/nodes/[^/]+/qemu/(\d+)/config$', p)
-        if m and int(m.group(1)) in self.vms:
-            return Resp(self.vms[int(m.group(1))]['config'])
+        m = re.match(r'/nodes/[^/]+/(qemu|lxc)/(\d+)/config$', p)
+        if m and int(m.group(2)) in self.vms and self.vms[int(m.group(2))].get('type', 'qemu') == m.group(1):
+            return Resp(self.vms[int(m.group(2))]['config'])
         return Resp(None, 500)
 
     def post(self, url, data=None, **k):
@@ -104,6 +104,8 @@ class FakeSDN:
         elif re.match(r'/cluster/sdn/vnets/[^/]+/ips$', p):
             self.ips.append({'ip': data['ip'], 'mac': data.get('mac'), 'vnet': p.split('/')[4], 'vmid': data.get('vmid')})
         elif p.endswith('/status/reboot'):
+            vm = self.vms[int(p.split('/')[4])]
+            assert vm.get('type', 'qemu') == p.split('/')[3], p
             self.reboots.append(int(p.split('/')[4]))
         return Resp(None)
 
@@ -123,7 +125,10 @@ class FakeSDN:
         elif re.match(r'/cluster/sdn/vnets/[^/]+/subnets/[^/]+$', p):
             self.subnets[p.split('/')[4]][p.split('/')[6]].update(data)
         else:
-            self.vms[int(re.search(r'/qemu/(\d+)/', p).group(1))]['config'].update(data)
+            m = re.search(r'/(qemu|lxc)/(\d+)/', p)
+            vm = self.vms[int(m.group(2))]
+            assert vm.get('type', 'qemu') == m.group(1), p       # Proxmox: no such VM of that type
+            vm['config'].update(data)
         return Resp(None)
 
     def delete(self, url, **k):
@@ -238,6 +243,33 @@ def test_desktops_move_and_come_back(seg):
     assert s['vnet'] not in sdn.vnets and sdn.applied == 2
 
 
+def test_a_container_desktop_goes_back_to_its_bridge(seg):
+    """An LXC desktop moved onto a segment: leaving it (the pool off the segment, or the desktop
+    unregistered) puts its NIC back - its config is under /lxc/, not /qemu/."""
+    from pegaprox.api import vlab_netseg
+    admin, sdn, pool, res = seg
+    sdn.vms[402] = {'type': 'lxc', 'config': {'net0': 'name=eth0,bridge=vmbr0,hwaddr=BC:24:11:00:00:03,ip=dhcp,type=veth'},
+                    'ips': []}
+    res.append({'vmid': 402, 'node': 'pve1', 'name': 'ct-01', 'type': 'lxc', 'status': 'stopped'})
+    assert admin.post(f"/api/vlab/admin/pools/{pool['id']}/desktops", json={'vmid': 402, 'type': 'lxc'}).status_code in (200, 201)
+    s = _make_segment(admin)
+    admin.post(f'/api/vlab/admin/clusters/{CID}/netseg/sdn')
+    _policy(admin, pool, net_segment=s['id'])
+    vlab_netseg.netseg_tick()
+    assert f"bridge={s['vnet']}" in sdn.vms[402]['config']['net0']
+    _policy(admin, pool, net_segment='')
+    vlab_netseg.netseg_tick()
+    assert sdn.vms[402]['config']['net0'] == 'name=eth0,bridge=vmbr0,hwaddr=BC:24:11:00:00:03,ip=dhcp,type=veth'
+    assert netseg.moved_rows(pool_id=pool['id']) == []
+    # moved again, then unregistered
+    _policy(admin, pool, net_segment=s['id'])
+    vlab_netseg.netseg_tick()
+    desk = next(d for d in admin.get(f"/api/vlab/admin/pools/{pool['id']}/netseg").get_json()['desktops'] if d['vmid'] == 402)
+    assert desk['state'] == 'on'
+    assert admin.delete(f"/api/vlab/admin/desktops/{desk['id']}").status_code == 200
+    assert 'bridge=vmbr0' in sdn.vms[402]['config']['net0'] and netseg.moved(desk['id']) is None
+
+
 def test_unregistering_puts_the_bridge_back(seg):
     from pegaprox.api import vlab_netseg
     admin, sdn, pool, _ = seg
@@ -274,6 +306,9 @@ def test_ipam_view_and_reservations(seg):
     r = admin.post(f"/api/vlab/admin/clusters/{CID}/netseg/segments/{s['id']}/ips", json={'ip': '10.20.1.50', 'mac': 'bc:24:11:00:00:02'})
     assert r.status_code == 200 and sdn.ips[-1]['ip'] == '10.20.1.50' and sdn.ips[-1]['mac'] == 'BC:24:11:00:00:02'
     assert admin.post(f"/api/vlab/admin/clusters/{CID}/netseg/segments/{s['id']}/ips", json={'ip': '10.99.0.5'}).status_code == 400
+    for vmid in ('win-01', [400], -1):                  # a VM id that is not one: an answer, not a 500
+        assert admin.post(f"/api/vlab/admin/clusters/{CID}/netseg/segments/{s['id']}/ips",
+                          json={'ip': '10.20.1.51', 'vmid': vmid}).status_code == 400
 
 
 def test_snat_only_in_a_simple_zone():
