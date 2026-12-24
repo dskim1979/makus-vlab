@@ -303,10 +303,14 @@ def _reboot(mgr, node, desk_like):
 
 
 def _restore(mgr, row, node, running, restart):
-    """Back to the old bridge. Returns 'restored', 'waiting' (running) or 'gone'."""
-    base = _vm_path(node, 'qemu', row['vmid'])
-    cfg = _data(mgr._api_get(_fw(mgr, f'{base}/config'), timeout=8))
-    if cfg is None:
+    """Back to the old bridge. Returns 'restored', 'waiting' (running) or 'gone'.
+    The record keeps no VM type (and an unregistered desktop's row is gone): a VM, else a container."""
+    for vm_type in ('qemu', 'lxc'):
+        cfg = _data(mgr._api_get(_fw(mgr, f"{_vm_path(node, vm_type, row['vmid'])}/config"), timeout=8))
+        if cfg is not None:
+            row = dict(row, vm_type=vm_type)
+            break
+    else:
         return 'gone'
     value = cfg.get(row['nic'])
     if not value:
