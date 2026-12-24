@@ -996,7 +996,13 @@ def _reservation(cluster_id, segment_id):
     if mac:
         body['mac'] = mac
     if data.get('vmid'):
-        body['vmid'] = int(data['vmid'])
+        try:
+            vmid = int(data['vmid'])
+        except (TypeError, ValueError):
+            vmid = 0
+        if isinstance(data['vmid'], bool) or vmid < 1:
+            return None, None, (jsonify({'error': 'vmid: a VM id'}), 400)
+        body['vmid'] = vmid
     return mgr, (s, body), None
 
 

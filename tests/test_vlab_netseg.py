@@ -306,6 +306,9 @@ def test_ipam_view_and_reservations(seg):
     r = admin.post(f"/api/vlab/admin/clusters/{CID}/netseg/segments/{s['id']}/ips", json={'ip': '10.20.1.50', 'mac': 'bc:24:11:00:00:02'})
     assert r.status_code == 200 and sdn.ips[-1]['ip'] == '10.20.1.50' and sdn.ips[-1]['mac'] == 'BC:24:11:00:00:02'
     assert admin.post(f"/api/vlab/admin/clusters/{CID}/netseg/segments/{s['id']}/ips", json={'ip': '10.99.0.5'}).status_code == 400
+    for vmid in ('win-01', [400], -1):                  # a VM id that is not one: an answer, not a 500
+        assert admin.post(f"/api/vlab/admin/clusters/{CID}/netseg/segments/{s['id']}/ips",
+                          json={'ip': '10.20.1.51', 'vmid': vmid}).status_code == 400
 
 
 def test_snat_only_in_a_simple_zone():
