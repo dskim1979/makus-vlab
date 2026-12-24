@@ -574,6 +574,34 @@ def test_nla_goes_off_once_for_the_devices_route(sso):
     assert len(acts) == 3 and 'NLA stays on' in acts[0] and 'only from 192.168.0.55' in acts[1]
 
 
+def test_a_desktop_put_back_to_its_base_gets_nla_off_again(sso):
+    """A resetting pool rolls the desktop back to its base after use, where NLA is on and RDP open to
+    all again. Remembered as done, the next .rdp went without CredSSP and mstsc could not connect; the
+    pool's drive / USB switches were not put back either."""
+    import pegaprox.api.vlab as core
+    from pegaprox.api import vlab_next
+    g, desk = sso['g'], sso['desk']
+    vlab_logon._nla_off.clear()
+    orig = g._answer
+
+    def answer(cmd, stdin):
+        if cmd[1:] == ['rdp-nla', 'off']:
+            return {'exitcode': 0, 'out-data': 'rdp_nla=off changed=1\n'}
+        if cmd[0] == 'powershell.exe' and '28752' in cmd[-1]:
+            return {'exitcode': 0, 'out-data': 'rdp_fw=scoped rules=2 remote=192.168.0.55\n'}
+        return orig(cmd, stdin)
+    g._answer = answer
+    nla = lambda: sum(1 for d in g.execs() if d['command'][1:] == ['rdp-nla', 'off'])
+    assert vlab_logon.rdp_nla_off(desk, sso['mgr'], 'pve1') is True and nla() == 1
+    vlab_next._rdp_devices_set[desk['id']] = (desk['vmid'], (('fDisableCdm', 1),))
+    store.set_base_snap(desk['id'], 'vlab-base')
+    sso['mgr'].rollback_snapshot.return_value = {'success': True}
+    assert core._reset_one(store.get_desktop(desk['id'])) is None
+    assert desk['id'] not in vlab_next._rdp_devices_set
+    vlab_logon._nla_off.forget_memory()
+    assert vlab_logon.rdp_nla_off(desk, sso['mgr'], 'pve1') is True and nla() == 2
+
+
 def test_one_install_at_a_time_per_desktop(sso):
     """The automatic round and a 다시 설치 click at once: the second one waits its turn, it does not
     empty the setup folder under the first one."""
