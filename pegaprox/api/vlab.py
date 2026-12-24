@@ -342,7 +342,9 @@ def _clone_done(d, vm):
     """A clone finished (the guest is on the cluster, unlocked): ready, sized, its GPU and its base."""
     store.set_state(d['id'], 'ready')
     _apply_clone_spec(d, vm.get('node') or d['node'])
-    _apply_gpu(d, vm.get('node') or d['node'], _gpu_policy(d.get('pool_settings')))
+    # the pool's own settings: a caller's row may carry none (the dashboard summary lists bare
+    # desktop rows), and no policy here would leave the new desktop without the pool's GPU
+    _apply_gpu(d, vm.get('node') or d['node'], _gpu_policy((store.get_pool(d['pool_id']) or {}).get('settings')))
     _auto_base(d, vm)
 
 

@@ -189,6 +189,20 @@ def test_a_reset_puts_the_gpu_back(gpu):
     assert mgr.update_vm_config.call_args[0] == ('pve1', 301, 'qemu', {'hostpci15': 'mapping=gpu-a16,pcie=1'})
 
 
+def test_a_clone_first_seen_by_the_dashboard_still_gets_the_pools_gpu(gpu):
+    # the summary lists bare desktop rows (no pool settings): the finished clone takes the
+    # GPU from its pool all the same
+    _, mgr, admin, _, _ = gpu
+    pool, _ = _pool(admin, vmids=(300,))
+    admin.put(f"/api/vlab/admin/pools/{pool['id']}/gpu", json={'mode': 'passthrough', 'mapping': 'gpu-a16'})
+    from pegaprox.vlab import store
+    desk = store.add_desktop(store.get_pool(pool['id']), 'pve1', 301, 'ai-desk-02', state='provisioning')
+    mgr.update_vm_config.reset_mock()
+    assert admin.get('/api/vlab/admin/summary').status_code == 200
+    assert store.get_desktop(desk['id'])['state'] == 'ready'
+    assert mgr.update_vm_config.call_args[0] == ('pve1', 301, 'qemu', {'hostpci15': 'mapping=gpu-a16,pcie=1'})
+
+
 # --- card loans ---------------------------------------------------------------------
 
 FPGA_MAPPINGS = MAPPINGS + [
