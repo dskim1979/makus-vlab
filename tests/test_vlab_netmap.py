@@ -188,3 +188,26 @@ def test_the_map_is_answered_from_memory_for_a_minute(nm):
     again = admin.get(f'/api/vlab/admin/clusters/{CID}/netmap').get_json()
     assert again['cached_at'] and again['pools'] == first['pools']
     assert admin.get(f'/api/vlab/admin/clusters/{CID}/netmap?fresh=1').get_json()['cached_at'] is None
+
+
+def test_a_rule_naming_a_deleted_pool_is_not_a_rules_differ(nm):
+    """네트워크 격리 leaves out a rule whose pool is gone (its ipset would not exist): the map compares
+    the group with the same rules, so a group set up right is 'match' - only rule_pool_missing tells."""
+    from pegaprox.api import vlab_netiso
+    from pegaprox.vlab import policy, store
+    admin, fw, pool = nm
+    other = admin.post('/api/vlab/admin/pools', json={'name': '연구소', 'type': 'dedicated', 'cluster_id': CID}).get_json()['pool']
+    _isolate(admin, pool, net_allow_in=[{'pool': other['id'], 'proto': 'tcp', 'port': '445', 'note': 'smb'}])
+    assert admin.delete(f"/api/vlab/admin/pools/{other['id']}").status_code == 200
+    p = store.get_pool(pool['id'])
+    applied = vlab_netiso._known_peers(p, policy.effective(p.get('settings'), 'dedicated'))   # what sync_pool writes
+    fw.dc_fw = 1
+    fw.groups[netiso.group_name(pool['id'])] = [dict(r, pos=i) for i, r in enumerate(netiso.group_rules(pool['id'], applied))]
+    for v in (400, 401):
+        fw.vms[v]['config']['net0'] += ',firewall=1'
+        fw.vm_fw[v] = {'enable': 1, 'policy_in': 'DROP'}
+    m = _map(admin)
+    x = next(x for x in m['pools'] if x['id'] == pool['id'])
+    assert x['live'] == 'match' and not _codes(m, 'critical')
+    assert not any(r.get('peer') == 'pool_other' for r in x['rules'])             # not drawn as if it let anything in
+    assert 'rule_pool_missing' in _codes(m, 'warning')

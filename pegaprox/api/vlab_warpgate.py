@@ -405,7 +405,7 @@ def external_rdp_via_warpgate(ext, username):
         return None, None
     from pegaprox.api.vlab_next import rdp_redirects
     try:
-        role_id = wg.ensure_role(cfg)
+        role_id = wg.desk_role(cfg, ext['id'])
         wg.ensure_user(cfg, username, role_id)
         _uuid, target_name = wg.sync_target(cfg, ext['id'], ext['name'], 'rdp', _external_rdp_options(cfg, ext), role_id)
         _ticket, secret = wg.issue_ticket(cfg, username, target_name)
@@ -424,7 +424,7 @@ def external_web_via_warpgate(ext, username):
         return None, (jsonify({'error': '보안 게이트웨이가 꺼져 있습니다', 'code': 'WG_OFF'}), 409)
     cfg = wg.config(secret=True)
     try:
-        role_id = wg.ensure_role(cfg)
+        role_id = wg.desk_role(cfg, ext['id'])
         wg.ensure_user(cfg, username, role_id)
         target_uuid, _name = wg.sync_target(cfg, ext['id'], ext['name'], 'rdp', _external_rdp_options(cfg, ext), role_id)
     except Exception as e:
@@ -447,7 +447,7 @@ def rdp_answer_via_warpgate(desk, username, ip, pol):
         return None, None
     from pegaprox.api.vlab_next import RDP_NETWORK, rdp_redirects
     try:
-        role_id = wg.ensure_role(cfg)
+        role_id = wg.desk_role(cfg, desk['id'])
         wg.ensure_user(cfg, username, role_id)
         _uuid, target_name = wg.sync_target(cfg, desk['id'], desk['name'], 'rdp',
                                             _desktop_target_options(cfg, 'rdp', ip, desk, pol), role_id)
@@ -532,7 +532,7 @@ def my_desktop_warpgate(desktop_id):
                 return jsonify({'error': AGENT_EXEC_DISABLED_TEXT, 'code': code}), 409
             return jsonify({'error': '데스크톱에 SSH 키를 넣지 못했습니다. 게스트 에이전트를 확인하세요.', 'code': code}), 502
     try:
-        role_id = wg.ensure_role(cfg)
+        role_id = wg.desk_role(cfg, desk['id'])
         wg.ensure_user(cfg, username, role_id)
         options = _desktop_target_options(cfg, proto, ip, desk, pol, ssh_user=ssh_user)
         target_uuid, target_name = wg.sync_target(cfg, desk['id'], desk['name'], proto, options, role_id)
@@ -606,7 +606,11 @@ def oidc_authorize():
     # make sure Warpgate knows this user and its MOAVI Desk SSO credential before it comes back
     try:
         cfg = wg.config(secret=True)
-        wg.ensure_user(cfg, username, wg.ensure_role(cfg))
+        try:
+            wg.drop_shared_role(cfg)         # an older engine's role that opened every desktop
+        except Exception as e:
+            logging.warning(f"[VLAB] Warpgate shared role not removed yet: {str(e)[:200]}")
+        wg.ensure_user(cfg, username)        # no role here: a desktop's role comes with connecting to it
     except Exception as e:
         logging.warning(f"[VLAB] Warpgate user {username} not prepared for sign-in: {str(e)[:200]}")
     try:

@@ -62,6 +62,7 @@ class FakeWarpgate:
         self.user_desc = {}     # uid -> description
         self.admin_roles = {}   # uid -> [ {id, name} ]
         self.user_roles = {}    # uid -> [role uuid]
+        self.target_roles = {}  # target uuid -> [role uuid]
 
     def _id(self, p):
         self.next += 1
@@ -99,6 +100,23 @@ class FakeWarpgate:
             if method == 'DELETE':
                 self.user_roles[uid] = [r for r in have if r != rid]
                 return 204, ''
+        m = re.match(r'^/role/([^/]+)$', path)
+        if m and method == 'DELETE':           # like 0.29.2: the role's user and target links go with it
+            rid = m.group(1)
+            if rid not in self.roles.values():
+                return 404, 'not found'
+            self.roles = {k: v for k, v in self.roles.items() if v != rid}
+            for lst in list(self.user_roles.values()) + list(self.target_roles.values()):
+                while rid in lst:
+                    lst.remove(rid)
+            return 204, ''
+        m = re.match(r'^/targets/([^/]+)/roles/([^/]+)$', path)
+        if m and method == 'POST':
+            have = self.target_roles.setdefault(m.group(1), [])
+            if m.group(2) in have:
+                return 409, 'AlreadyExists'
+            have.append(m.group(2))
+            return 201, {}
         if method == 'POST' and path == '/roles':
             uid = self.roles.setdefault(body['name'], self._id('role'))
             return 201, {'id': uid, 'name': body['name']}
@@ -1707,3 +1725,96 @@ def test_a_fold_that_fails_never_stops_the_start(env, fake_wg, oidc_on, monkeypa
     monkeypatch.setattr(wg, '_api', api)
     assert wg.merge_stray_users(cfg) == 0
     assert 'could not fold user' in caplog.text and wg._state('identities_merged') is None   # tried again next start
+
+
+# --- a disabled, expired or deleted portal account keeps no way in through the gateway ----------
+
+def test_a_disabled_or_deleted_account_loses_its_gateway_access(env, fake_wg, oidc_on, monkeypatch):
+    """alice registered her own SSH key at Warpgate (native SSH, VS Code). Disabled in the portal, her
+    key still opened every target of the moavi-desk role; deleted, her Warpgate user kept key and role."""
+    import functools
+    api, _, admin, _, _ = env
+    _configure(admin)
+    cfg = wg.config(secret=True)
+    role = wg.ensure_role(cfg)
+    wg.add_user_key(cfg, 'alice', 'laptop', 'ssh-ed25519 AAAAalice alice@pc', role)
+    uid = fake_wg.users['moavi-alice']
+    fake_wg.user_roles[uid].append('role-ops')                      # one an administrator gave by hand stays
+    other = wg.ensure_user(cfg, 'bob', role)
+    monkeypatch.setattr(wg, 'account_closed', functools.partial(wg.account_closed, background=False))
+    assert admin.put('/api/vlab/admin/users/alice', json={'enabled': False}).status_code == 200
+    assert fake_wg.user_roles[uid] == ['role-ops'] and len(fake_wg.keys[uid]) == 1     # keys kept for later
+    assert fake_wg.user_roles[other] == [role]
+    wg.ensure_user(cfg, 'alice', role)                               # usable again: a connect gives the role back
+    assert role in fake_wg.user_roles[uid]
+    assert admin.delete('/api/vlab/admin/users/alice').status_code == 200
+    assert role not in fake_wg.user_roles[uid] and fake_wg.keys[uid] == [] and fake_wg.sso.get(uid, []) == []
+    assert fake_wg.user_roles[other] == [role]
+    assert wg.revoke_user(cfg, 'nobody') is False
+
+
+# --- each desktop has its own access role (1.5.2) ---------------------------------------------
+
+def test_a_user_reaches_only_the_desktops_the_portal_opened_for_them(env, fake_wg, monkeypatch):
+    """Up to 1.5.1 every user and every target shared the moavi-desk role: alice, signed in to
+    Warpgate's web UI, could open bob's desktop (its NLA account included). Now each desktop has its
+    own role, held by whoever connected to it."""
+    import pegaprox.api.vlab_next as nxt
+    api, mgr, admin, alice, bob = env
+    mgr.get_vm_resources.return_value = RES + [dict(RES[0], vmid=301, name='win-02')]
+    _configure(admin)
+    cfg = wg.config(secret=True)
+    old = wg.ensure_role(cfg)                                    # what an older engine left behind
+    fake_wg.user_roles['someone'] = [old]
+    wg._shared_role_gone = False
+    monkeypatch.setattr(nxt, '_guest_os', lambda *a: 'windows')
+    monkeypatch.setattr(nxt, 'rdp_prepare', lambda *a, **k: 0)
+    pool, da = _assign()
+    db_ = store.add_desktop(store.get_pool(pool['id']), 'pve1', 301, 'win-02')
+    store.set_assignment(db_['id'], 'bob')
+    assert alice.post(f"/api/vlab/me/desktops/{da['id']}/warpgate", json={'protocol': 'rdp'}).status_code == 200
+    rb_ = bob.post(f"/api/vlab/me/desktops/{db_['id']}/warpgate", json={'protocol': 'rdp'})
+    assert rb_.status_code == 200, rb_.get_json()
+    assert wg.SHARED_ROLE not in fake_wg.roles and fake_wg.user_roles['someone'] == []    # the shared role is gone
+    ra, rb = fake_wg.roles[f"moavi-desk-{da['id']}"], fake_wg.roles[f"moavi-desk-{db_['id']}"]
+    assert fake_wg.user_roles[fake_wg.users['moavi-alice']] == [ra]
+    assert fake_wg.user_roles[fake_wg.users['moavi-bob']] == [rb]
+    assert fake_wg.target_roles[wg.get_mapping(da['id'])['target_uuid']] == [ra]
+    assert fake_wg.target_roles[wg.get_mapping(db_['id'])['target_uuid']] == [rb]
+    # the desktop is taken from alice: its targets and its role go, so she does not get back in
+    # when the next user connects to it
+    wg.forget_desktop(da['id'], background=False)
+    assert f"moavi-desk-{da['id']}" not in fake_wg.roles
+    assert fake_wg.user_roles[fake_wg.users['moavi-alice']] == []
+    assert fake_wg.user_roles[fake_wg.users['moavi-bob']] == [rb]
+
+
+def test_a_target_made_before_1_5_2_gets_its_desktops_role_on_the_next_connect(env, fake_wg, monkeypatch):
+    import pegaprox.api.vlab_next as nxt
+    _, _, admin, alice, _ = env
+    _configure(admin)
+    monkeypatch.setattr(nxt, '_guest_os', lambda *a: 'windows')
+    monkeypatch.setattr(nxt, 'rdp_prepare', lambda *a, **k: 0)
+    _pool, d = _assign()
+    assert alice.post(f"/api/vlab/me/desktops/{d['id']}/warpgate", json={'protocol': 'rdp'}).status_code == 200
+    tgt = wg.get_mapping(d['id'])['target_uuid']
+    fake_wg.target_roles[tgt] = []                               # as the shared role's deletion leaves it
+    assert alice.post(f"/api/vlab/me/desktops/{d['id']}/warpgate", json={'protocol': 'rdp'}).status_code == 200
+    assert fake_wg.target_roles[tgt] == [fake_wg.roles[f"moavi-desk-{d['id']}"]]
+
+
+def test_the_shared_role_is_dropped_once_and_a_closed_account_loses_desktop_roles(env, fake_wg):
+    _, _, admin, _, _ = env
+    _configure(admin)
+    cfg = wg.config(secret=True)
+    wg._shared_role_gone = False
+    assert wg.drop_shared_role(cfg) is False                     # none there: nothing to do
+    wg.ensure_role(cfg)
+    assert wg.drop_shared_role(cfg) is False                     # once per process
+    wg._shared_role_gone = False
+    assert wg.drop_shared_role(cfg) is True and wg.SHARED_ROLE not in fake_wg.roles
+    role = wg.desk_role(cfg, 'dsk_q')
+    uid = wg.ensure_user(cfg, 'alice', role)
+    fake_wg.user_roles[uid].append('role-ops')                   # an administrator's own role stays
+    assert wg.revoke_user(cfg, 'alice') is True
+    assert fake_wg.user_roles[uid] == ['role-ops']

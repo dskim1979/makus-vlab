@@ -189,6 +189,20 @@ def test_a_reset_puts_the_gpu_back(gpu):
     assert mgr.update_vm_config.call_args[0] == ('pve1', 301, 'qemu', {'hostpci15': 'mapping=gpu-a16,pcie=1'})
 
 
+def test_a_clone_first_seen_by_the_dashboard_still_gets_the_pools_gpu(gpu):
+    # the summary lists bare desktop rows (no pool settings): the finished clone takes the
+    # GPU from its pool all the same
+    _, mgr, admin, _, _ = gpu
+    pool, _ = _pool(admin, vmids=(300,))
+    admin.put(f"/api/vlab/admin/pools/{pool['id']}/gpu", json={'mode': 'passthrough', 'mapping': 'gpu-a16'})
+    from pegaprox.vlab import store
+    desk = store.add_desktop(store.get_pool(pool['id']), 'pve1', 301, 'ai-desk-02', state='provisioning')
+    mgr.update_vm_config.reset_mock()
+    assert admin.get('/api/vlab/admin/summary').status_code == 200
+    assert store.get_desktop(desk['id'])['state'] == 'ready'
+    assert mgr.update_vm_config.call_args[0] == ('pve1', 301, 'qemu', {'hostpci15': 'mapping=gpu-a16,pcie=1'})
+
+
 # --- card loans ---------------------------------------------------------------------
 
 FPGA_MAPPINGS = MAPPINGS + [
@@ -281,6 +295,26 @@ def test_due_loans_go_back_by_themselves(loans, gpu):
     assert store.get_lease(lease['id'])['state'] == 'returned'
     assert mgr.update_vm_config.call_args[0] == ('pve1', 301, 'qemu', {'delete': 'hostpci14'})
     assert loan_job.return_due() == (0, 0)
+
+
+def test_a_due_loan_waits_while_the_cluster_does_not_answer(loans, gpu):
+    # no answer from the cluster is not "the VM is gone": the loan stays open and the card is
+    # taken off once the cluster is back, not left on the desktop with the loan closed
+    _, mgr, admin, _, desks = loans
+    from pegaprox.vlab import loans as loan_job
+    from pegaprox.vlab import store
+    lease = admin.post('/api/vlab/admin/leases', json={'desktop_id': desks[1]['id'], 'mapping': 'fpga-u250',
+                                                       'ends_at': _later()}).get_json()['lease']
+    gpu[4][301]['hostpci14'] = 'mapping=fpga-u250,pcie=1'
+    store.extend_lease(lease['id'], '2000-01-01T00:00:00+00:00')
+    resources = mgr.get_vm_resources.return_value
+    mgr.get_vm_resources.return_value = []
+    mgr.update_vm_config.reset_mock()
+    assert loan_job.return_due() == (0, 1)
+    assert store.get_lease(lease['id'])['state'] == 'active'
+    mgr.get_vm_resources.return_value = resources
+    assert loan_job.return_due() == (1, 0)
+    assert mgr.update_vm_config.call_args[0] == ('pve1', 301, 'qemu', {'delete': 'hostpci14'})
 
 
 # --- passthrough pitfalls (pegaprox/vlab/accel_checks.py) --------------------------

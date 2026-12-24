@@ -49,12 +49,27 @@ def _tuples(v):
     return tuple(_tuples(x) for x in v) if isinstance(v, list) else v
 
 
+_kinds = []                        # every Done made (forget_desktop empties them all)
+
+
+def forget_desktop(desktop_id):
+    """The desktop went back to its base snapshot: none of it is done there any more (RDP with NLA
+    off and scoped to the gateways, the device switches, the tuning). The next connect does it again."""
+    for d in _kinds:
+        d._mem.pop(desktop_id, None)
+    try:
+        db().execute('DELETE FROM vlab_rdp_done WHERE desktop_id = ?', (desktop_id,))
+    except Exception:
+        pass
+
+
 class Done:
     """desktop id -> value, in memory and in vlab_rdp_done under this kind."""
 
     def __init__(self, kind):
         self.kind = kind
         self._mem = {}
+        _kinds.append(self)
 
     def get(self, desktop_id, default=None):
         if desktop_id in self._mem:

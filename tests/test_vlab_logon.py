@@ -352,6 +352,26 @@ def test_portal_admins_get_no_logon_certificate_unless_allowed(sso):
     assert logon_ca.eligible('alice', sso['desk']['id']) == (True, '')
 
 
+def test_someone_elses_armed_certificate_is_cleared_when_this_user_gets_none(sso):
+    """alice's sign-in is armed in the VM; root (an administrator, refused a certificate) connects to
+    the same desktop within the certificate's minutes: the VM forgets alice's, or root's RDP session
+    would be signed in as alice."""
+    g, desk = sso['g'], sso['desk']
+    pool = store.get_pool(desk['pool_id'])
+    sso['admin'].put(f"/api/vlab/admin/pools/{pool['id']}/policy", json={'desktop_sso': True})
+    pool = store.get_pool(pool['id'])
+    with sso['api'].app.test_request_context('/'):
+        assert vlab_logon.arm(desk, sso['mgr'], 'pve1', 'alice')[0]
+        clears = lambda: sum(1 for d in g.execs() if d['command'][-1] == 'clear')
+        assert vlab_logon.arm_for_connect(desk, sso['mgr'], 'pve1', 'root', pool) is False
+    assert clears() == 1
+    row = logon_ca.issued(1, desktop_id=desk['id'])[0]
+    assert row['username'] == 'alice' and row['state'] == 'cleared'
+    with sso['api'].app.test_request_context('/'):                   # nothing armed any more: no second clear
+        vlab_logon.arm_for_connect(desk, sso['mgr'], 'pve1', 'root', pool)
+    assert clears() == 1
+
+
 def test_a_failed_arm_never_blocks_the_connect(sso, monkeypatch):
     """The connect route goes on to the sign-in screen when arming fails, and says so in the audit."""
     pool = store.get_pool(sso['desk']['pool_id'])
@@ -552,6 +572,34 @@ def test_nla_goes_off_once_for_the_devices_route(sso):
     assert "@('192.168.0.55','192.168.0.56')" in scopes()[-1]
     acts = [r[0] for r in sso['seed'].db.conn.execute("SELECT details FROM audit_log WHERE action = 'vlab.logon.nla' ORDER BY id")]
     assert len(acts) == 3 and 'NLA stays on' in acts[0] and 'only from 192.168.0.55' in acts[1]
+
+
+def test_a_desktop_put_back_to_its_base_gets_nla_off_again(sso):
+    """A resetting pool rolls the desktop back to its base after use, where NLA is on and RDP open to
+    all again. Remembered as done, the next .rdp went without CredSSP and mstsc could not connect; the
+    pool's drive / USB switches were not put back either."""
+    import pegaprox.api.vlab as core
+    from pegaprox.api import vlab_next
+    g, desk = sso['g'], sso['desk']
+    vlab_logon._nla_off.clear()
+    orig = g._answer
+
+    def answer(cmd, stdin):
+        if cmd[1:] == ['rdp-nla', 'off']:
+            return {'exitcode': 0, 'out-data': 'rdp_nla=off changed=1\n'}
+        if cmd[0] == 'powershell.exe' and '28752' in cmd[-1]:
+            return {'exitcode': 0, 'out-data': 'rdp_fw=scoped rules=2 remote=192.168.0.55\n'}
+        return orig(cmd, stdin)
+    g._answer = answer
+    nla = lambda: sum(1 for d in g.execs() if d['command'][1:] == ['rdp-nla', 'off'])
+    assert vlab_logon.rdp_nla_off(desk, sso['mgr'], 'pve1') is True and nla() == 1
+    vlab_next._rdp_devices_set[desk['id']] = (desk['vmid'], (('fDisableCdm', 1),))
+    store.set_base_snap(desk['id'], 'vlab-base')
+    sso['mgr'].rollback_snapshot.return_value = {'success': True}
+    assert core._reset_one(store.get_desktop(desk['id'])) is None
+    assert desk['id'] not in vlab_next._rdp_devices_set
+    vlab_logon._nla_off.forget_memory()
+    assert vlab_logon.rdp_nla_off(desk, sso['mgr'], 'pve1') is True and nla() == 2
 
 
 def test_one_install_at_a_time_per_desktop(sso):

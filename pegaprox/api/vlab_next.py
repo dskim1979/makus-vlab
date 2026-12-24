@@ -167,7 +167,7 @@ def _int(data, key, lo, hi, default=None):
         v = default
     try:
         v = int(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):   # OverflowError: Infinity, which JSON lets through
         raise ValueError(f'{key} must be a number')
     if not lo <= v <= hi:
         raise ValueError(f'{key} must be {lo} to {hi}')
@@ -409,6 +409,9 @@ def update_account(username):
         if isinstance(data.get('enabled'), bool) and data['enabled'] != was:
             from pegaprox.api.vlab_notices import account_security
             account_security(username, 'enabled' if data['enabled'] else 'disabled', _user())
+            if not data['enabled']:
+                from pegaprox.vlab import warpgate as wg
+                wg.account_closed(username)      # its own SSH keys at the gateway reach nothing any more
     if 'department_id' in data:
         catalog.set_department(username, data['department_id'] or None)
         log_audit(_user(), 'vlab.department.member', f"{username} -> {data['department_id'] or '(none)'}", get_client_ip())
@@ -434,6 +437,8 @@ def delete_account(username):
         from pegaprox.vlab import notices
         notices.forget_user(username)
         directory.after_delete(username)
+        from pegaprox.vlab import warpgate as wg
+        wg.account_closed(username, deleted=True)
     return resp
 
 
@@ -2069,7 +2074,7 @@ def put_pool_grants(pool_id):
     if 'max_sessions' in data:
         try:
             ms = int(data['max_sessions'])
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return _bad('max_sessions must be a number')
         if not 1 <= ms <= 500:
             return _bad('max_sessions must be 1 to 500')
@@ -3279,7 +3284,9 @@ def _flag(v):
 
 
 def _iso_ref(v):
-    return isinstance(v, str) and _iso_volid(v.split(':', 1)[0], v)
+    # the storage part goes into the drive string too (<volid>,media=cdrom): no ',' or '=' there either
+    return (isinstance(v, str) and bool(_STORE_RE.fullmatch(v.split(':', 1)[0]))
+            and _iso_volid(v.split(':', 1)[0], v))
 
 
 # what the wizard sends, and what each may hold. The core writes several into drive strings
@@ -3801,7 +3808,10 @@ def _vm_view(desk, vm, node, raw):
             parts = v.split(',')
             opts = dict(p.split('=', 1) for p in parts if '=' in p)
             model = parts[0].split('=')[0] if parts else ''
-            mac = parts[0].split('=', 1)[1] if parts and '=' in parts[0] else opts.get('hwaddr', '')
+            if desk['vm_type'] == 'lxc':     # name=eth0,...,hwaddr=<mac>
+                mac = opts.get('hwaddr', '')
+            else:                             # <model>=<mac>,...
+                mac = parts[0].split('=', 1)[1] if parts and '=' in parts[0] else opts.get('macaddr', '')
             nets.append({'key': k, 'model': opts.get('name', model) if desk['vm_type'] == 'lxc' else model,
                          'mac': mac, 'bridge': opts.get('bridge', ''), 'tag': int(opts['tag']) if str(opts.get('tag', '')).isdigit() else None,
                          'firewall': opts.get('firewall') == '1'})
@@ -3981,15 +3991,16 @@ def desktop_vm_network(desktop_id, net):
     raw = _raw_config(mgr, node, desk)
     if raw is None:
         return _bad('Could not read the VM config', 502)
-    cur = next((n for n in _vm_view(desk, vm, node, raw)['networks'] if n['key'] == net), None)
-    if not cur:
+    if not isinstance(raw.get(net), str) or not raw[net].strip():
         return _bad('Unknown network device', 404)
-    cfg = {'bridge': bridge, 'tag': tag, 'firewall': cur['firewall'], 'macaddr': cur['mac']}
-    if desk['vm_type'] == 'qemu':
-        cfg['model'] = cur['model'] or 'virtio'
-    else:
-        cfg['name'] = cur['model'] or 'eth0'
-    e = _failed(mgr.update_network(node, int(desk['vmid']), desk['vm_type'], net, cfg), 'network update')
+    # only bridge and tag change: the rest of the NIC (MAC, model, queues, MTU, rate, a container's
+    # name, hwaddr and IP settings) is written back as it was - the manager's update_network would
+    # rebuild it from a few fields and drop the others (a container lost its IP settings and MAC)
+    parts = [p for p in raw[net].split(',') if p and p.split('=', 1)[0] not in ('bridge', 'tag')]
+    parts.insert(1 if parts else 0, f'bridge={bridge}')
+    if tag:
+        parts.append(f'tag={tag}')
+    e = _failed(mgr.update_vm_config(node, int(desk['vmid']), desk['vm_type'], {net: ','.join(parts)}), 'network update')
     if e:
         return e
     return _vm_change(desk, vm, f"{net} bridge={bridge} vlan={tag or '-'}")

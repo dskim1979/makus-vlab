@@ -758,6 +758,8 @@ def _expire(username, u, settings):
     from pegaprox.api.vlab_notices import account_security
     account_security(username, 'expired', 'system')
     directory.after_change(username)
+    from pegaprox.vlab import warpgate as wg
+    wg.account_closed(username)          # its own SSH keys at the gateway reach nothing any more
     if settings['reclaim']:
         return _reclaim(username)
     return True
@@ -775,6 +777,8 @@ def _delete(username):
     from pegaprox.vlab import notices
     notices.forget_user(username)
     directory.after_delete(username)
+    from pegaprox.vlab import warpgate as wg
+    wg.account_closed(username, deleted=True)
     log_audit('system', 'user.deleted', f"Deleted user: {username} (expired account, kept the set days)", '')
 
 

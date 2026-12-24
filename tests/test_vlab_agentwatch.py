@@ -76,3 +76,28 @@ def test_no_restart_while_someone_is_on_it_or_it_just_started(env):
     live.pop('lock')
     assert aw.silent(DESK) == 'restarted'
     assert len(mgr.calls) == 1
+
+
+def test_an_old_silence_is_not_counted_on_a_later_one(env):
+    """The agent did not answer once while the desktop booted (the join then went through, which tells
+    nothing here); days later one slow answer must not restart the desktop at once - 15 minutes of
+    silence are counted from then."""
+    clock, live, sessions, mgr, audits = env
+    assert aw.silent(DESK) == 'waiting'
+    clock['t'] += 3 * 86400
+    assert aw.silent(DESK) == 'waiting'
+    assert mgr.calls == []
+    clock['t'] += aw.AGENT_STUCK_AFTER + 1                   # silent all along now: the one restart
+    assert aw.silent(DESK) == 'restarted' and len(mgr.calls) == 1
+
+
+def test_given_up_stays_given_up_however_long_nobody_looked(env):
+    """A dead agent is not restarted again and again (the install looks once an hour)."""
+    clock, live, sessions, mgr, audits = env
+    aw.silent(DESK)
+    clock['t'] += aw.AGENT_STUCK_AFTER + 1
+    assert aw.silent(DESK) == 'restarted'
+    clock['t'] += aw.AGENT_REBOOT_WAIT + 1
+    assert aw.silent(DESK) == 'gave_up'
+    clock['t'] += 3600
+    assert aw.silent(DESK) == 'gave_up' and len(mgr.calls) == 1

@@ -115,3 +115,27 @@ def test_ci_connection_tokens_and_builds(env, monkeypatch):
     assert ci_api.get(f"/api/vlab/ci/jobs/{j['id']}", headers=h2).status_code == 403
     assert alice.post('/api/vlab/admin/ci-links', json={}).status_code == 403
     assert admin.delete(f"/api/vlab/admin/ci-links/{link['id']}").status_code == 200
+
+
+def test_ci_token_stops_when_its_owner_may_not_use_the_pool(env):
+    # the owner was checked when the connection was made only: a token kept running builds as a
+    # user taken off the pool, disabled or deleted
+    from pegaprox.core.db import get_db
+    from pegaprox.utils.auth import load_users
+    api, mgr, agent, admin, alice, bob, viewer = env
+    pool = _farm(admin, users=('alice', 'bob'))
+    r = admin.post('/api/vlab/admin/ci-links', json={'name': 'ci', 'pool_id': pool['id'], 'owner': 'alice', 'command': 'make'})
+    h = {'Authorization': f"Bearer {r.get_json()['token']}"}
+    ci_api = api.anon()
+    assert ci_api.post('/api/vlab/ci/jobs', json={}, headers=h).status_code == 201
+    assert admin.put(f"/api/vlab/admin/pools/{pool['id']}/grants",
+                     json={'grants': [{'subject_type': 'user', 'subject_id': 'bob'}]}).status_code == 200
+    n = len(catalog.list_build_jobs(username='alice', limit=100))
+    r = ci_api.post('/api/vlab/ci/jobs', json={}, headers=h)
+    assert r.status_code == 403 and r.get_json()['code'] == 'OWNER_NOT_ALLOWED'
+    assert len(catalog.list_build_jobs(username='alice', limit=100)) == n
+    assert admin.put(f"/api/vlab/admin/pools/{pool['id']}/grants",
+                     json={'grants': [{'subject_type': 'user', 'subject_id': 'alice'}]}).status_code == 200
+    assert ci_api.post('/api/vlab/ci/jobs', json={}, headers=h).status_code == 201
+    get_db().save_user('alice', dict(load_users()['alice'], enabled=False))
+    assert ci_api.post('/api/vlab/ci/jobs', json={}, headers=h).status_code == 403

@@ -94,7 +94,39 @@ def arm(desk, mgr, node, username, portal_session='', client_ip=''):
 
 def _arm(desk, mgr, node, username, portal_session='', client_ip=''):
     with _arms:
-        return _arm_now(desk, mgr, node, username, portal_session, client_ip)
+        ok, code, info = _arm_now(desk, mgr, node, username, portal_session, client_ip)
+    if not ok:
+        _clear_someone_elses(desk, mgr, node, username)
+    return ok, code, info
+
+
+CLEAR_GRACE = 300           # seconds past not_after the VM may still take an armed certificate (its CSP: 2 min)
+
+
+def _clear_someone_elses(desk, mgr, node, username):
+    """No sign-in armed for this user (not a directory account, an administrator, ...): a certificate
+    still armed in the VM for someone else must not sign this user's RDP session in as that one (a
+    shared desktop, or one handed to another user). A failed prepare already forgets it in the VM;
+    this covers the refusals made before the VM is asked."""
+    import datetime as _dt
+    from pegaprox.api.vlab_next import _agent_run
+    rows = logon_ca.issued(1, desktop_id=desk['id'])
+    if not rows or rows[0]['state'] != 'armed' or rows[0]['username'] == username:
+        return False
+    r = rows[0]
+    try:
+        left = (_dt.datetime.fromisoformat(r['not_after']) - _dt.datetime.now(_dt.timezone.utc)).total_seconds()
+    except (TypeError, ValueError):
+        left = 0
+    if left < -CLEAR_GRACE:
+        return False
+    rc, out, _err, e = _agent_run(mgr, node, int(desk['vmid']), [EXE, 'clear'], wait=8)
+    if rc == 0:
+        logon_ca.mark(r['serial'], 'cleared', f'not used: {username} connected to the desktop')
+        return True
+    logging.warning(f"[VLAB] desktop sign-in on {desk.get('name')}: the certificate armed for {r['username']} "
+                    f"was not cleared before {username} connected: {(e or out or '')[:200]}")
+    return False
 
 
 # Windows checks both the sign-in certificate and the DC's KDC certificate against the machine's NTAuth

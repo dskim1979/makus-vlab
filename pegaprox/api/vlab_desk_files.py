@@ -459,7 +459,9 @@ def _may(ctx, direction):
 
 def _today_bytes(username):
     from datetime import datetime, timezone
-    day = datetime.now(timezone.utc).strftime('%Y-%m-%d')
+    # the day is the server's local one (log rows are UTC text): local midnight in UTC
+    day = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    day = day.astimezone(timezone.utc).isoformat(timespec='seconds')
     r = db().query_one("SELECT COALESCE(SUM(size), 0) AS n FROM vlab_desktop_file_log WHERE username = ? AND result = 'ok' AND ts >= ?",
                        (username, day))
     return int(r['n'] or 0) if r else 0
