@@ -83,3 +83,25 @@ def test_options_leave_parts_out_and_mask_users(env):
     assert not any(n.startswith(('audit/', 'config/', 'logs/')) for n in names) and 'clusters/tasks.json' not in names
     sessions = read('activity/sessions.json')
     assert '192.168.10.21' in sessions and '"alice"' not in sessions and 'user-' in sessions
+
+
+def test_alert_channel_urls_stay_out_of_the_bundle(env):
+    """A Slack / Teams / ntfy channel's URL (and topic) is the channel's secret: whoever has it posts
+    to it. server_settings.json keeps the channel for diagnostics, masked as the alerts API shows it."""
+    from pegaprox.api.helpers import load_server_settings, save_server_settings
+    admin, _ = env
+    s = load_server_settings()
+    s['alert_webhooks'] = [{'id': 'ch1', 'name': 'ops', 'type': 'slack', 'enabled': True,
+                            'url': 'https://hooks.slack.com/services/T0000/B0000/SlackHookSecret123456'},
+                           {'id': 'ch2', 'name': 'phone', 'type': 'ntfy', 'enabled': True,
+                            'url': 'https://ntfy.sh', 'topic': 'moavi-ntfy-topic-secret'}]
+    save_server_settings(s)
+    try:
+        zf, root, read = _zip(admin.get('/api/vlab/admin/support-bundle?logs=0&mask_ips=0'))
+        everything = ''.join(zf.read(n).decode('utf-8', 'replace') for n in zf.namelist())
+        assert 'SlackHookSecret123456' not in everything and 'moavi-ntfy-topic-secret' not in everything
+        chans = json.loads(read('config/server_settings.json'))['alert_webhooks']
+        assert [c['name'] for c in chans] == ['ops', 'phone']
+    finally:
+        s['alert_webhooks'] = []
+        save_server_settings(s)

@@ -210,7 +210,12 @@ def _config():
     }
     try:
         from pegaprox.api.helpers import load_server_settings
-        out['server_settings.json'] = load_server_settings()
+        settings = dict(load_server_settings() or {})
+        if isinstance(settings.get('alert_webhooks'), list):
+            # a channel's url (and ntfy topic) is its secret under the key 'url': masked as the alerts API shows it
+            from pegaprox.api.alerts import _mask_channel
+            settings['alert_webhooks'] = [_mask_channel(c) if isinstance(c, dict) else c for c in settings['alert_webhooks']]
+        out['server_settings.json'] = settings
     except Exception as e:
         out['server_settings_error.txt'] = f'{type(e).__name__}: {e}'
     return out
