@@ -2221,7 +2221,12 @@ def _set_slot(cluster_id, node, vmid, slot, value):
 
 def return_lease(lease, by='system'):
     """Take the card off the desktop and close the loan. Error text or None (closed)."""
-    vm = _vm_states(lease['cluster_id']).get(int(lease['vmid'])) if lease.get('vmid') is not None else None
+    live = _vm_states(lease['cluster_id'])
+    if not live and cluster_managers.get(lease['cluster_id']) is not None:
+        # the cluster did not answer: that is not "the VM is gone" - closing the loan now would
+        # leave the card on the desktop with nothing left to take it off (tried again next minute)
+        return 'cluster not reachable - the card is still on the desktop'
+    vm = live.get(int(lease['vmid'])) if lease.get('vmid') is not None else None
     if vm is not None:
         e = _set_slot(lease['cluster_id'], vm.get('node', ''), lease['vmid'], accel.LEASE_SLOT, None)
         if e:

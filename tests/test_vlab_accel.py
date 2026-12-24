@@ -283,6 +283,26 @@ def test_due_loans_go_back_by_themselves(loans, gpu):
     assert loan_job.return_due() == (0, 0)
 
 
+def test_a_due_loan_waits_while_the_cluster_does_not_answer(loans, gpu):
+    # no answer from the cluster is not "the VM is gone": the loan stays open and the card is
+    # taken off once the cluster is back, not left on the desktop with the loan closed
+    _, mgr, admin, _, desks = loans
+    from pegaprox.vlab import loans as loan_job
+    from pegaprox.vlab import store
+    lease = admin.post('/api/vlab/admin/leases', json={'desktop_id': desks[1]['id'], 'mapping': 'fpga-u250',
+                                                       'ends_at': _later()}).get_json()['lease']
+    gpu[4][301]['hostpci14'] = 'mapping=fpga-u250,pcie=1'
+    store.extend_lease(lease['id'], '2000-01-01T00:00:00+00:00')
+    resources = mgr.get_vm_resources.return_value
+    mgr.get_vm_resources.return_value = []
+    mgr.update_vm_config.reset_mock()
+    assert loan_job.return_due() == (0, 1)
+    assert store.get_lease(lease['id'])['state'] == 'active'
+    mgr.get_vm_resources.return_value = resources
+    assert loan_job.return_due() == (1, 0)
+    assert mgr.update_vm_config.call_args[0] == ('pve1', 301, 'qemu', {'delete': 'hostpci14'})
+
+
 # --- passthrough pitfalls (pegaprox/vlab/accel_checks.py) --------------------------
 
 def test_pcie_follows_the_machine():
