@@ -2868,6 +2868,16 @@ def _finish_queued(cluster_id, desktop_id):
             logging.warning(f"[VLAB] finishing clone {d.get('vmid')}: {str(e)[:200]}")
 
 
+def _drop_clone_spec(pool_id, vmids):
+    """The VMIDs that got no desktop keep no size pending: a later clone into the same id
+    must not take it."""
+    pool = store.get_pool(pool_id)
+    pending = ((pool or {}).get('settings') or {}).get('clone_spec') or {}
+    gone = {str(v) for v in vmids} & set(pending)
+    if gone:
+        store.set_pool_settings(pool_id, dict(pool['settings'], clone_spec={k: v for k, v in pending.items() if k not in gone}))
+
+
 def _clone_queue(cluster_id, pool_id, home, template_vmid, vm_type, running, waiting, kw):
     """The full clones behind the first ones: one starts each time a running copy finishes, so no
     more than FULL_CLONES_AT_ONCE copy at once. running: {upid: desktop id}; waiting: [(desktop id,
@@ -2898,6 +2908,7 @@ def _clone_queue(cluster_id, pool_id, home, template_vmid, vm_type, running, wai
             store.set_state(failed[0], 'error')
             for did, vmid, _name, _node in waiting:
                 store.remove_desktop(did)
+            _drop_clone_spec(pool_id, [w[1] for w in waiting])
             log_audit('system', 'vlab.desktop.clone', f"pool {pool_id}: a queued clone failed ({failed[1][:120]}); "
                       f"{len(waiting)} not started were taken off the pool", '')
             waiting = []
@@ -2906,6 +2917,7 @@ def _clone_queue(cluster_id, pool_id, home, template_vmid, vm_type, running, wai
     if waiting:
         for did, *_ in waiting:
             store.remove_desktop(did)
+        _drop_clone_spec(pool_id, [w[1] for w in waiting])
         log_audit('system', 'vlab.desktop.clone', f"pool {pool_id}: gave up after {CLONE_WAIT // 3600} h; "
                   f"{len(waiting)} not started were taken off the pool", '')
 _NAME_OK = re.compile(r'^[A-Za-z0-9][A-Za-z0-9-]{0,40}$')
@@ -3004,6 +3016,13 @@ def clone_desktops(pool_id):
     mem_each = (memory_mb * 1024 ** 2) if memory_mb else _num(tpl.get('maxmem'))
     nodes = _clone_nodes(pool['cluster_id'], mgr, tpl, full, target_storage, count, mem_each, live)
     kw = {'description': f"vLAB pool '{pool['name']}'", **({'target_storage': target_storage} if target_storage else {})}
+    spec = {k: v for k, v in (('cores', cores), ('memory', memory_mb), ('disk_gb', disk_gb)) if v}
+    if spec:
+        # written before the first copy starts: a linked clone is done in seconds, and the first
+        # list that sees it unlocked (_desktop_view) applies what is pending then - later is too late
+        fresh = store.get_pool(pool['id']) or pool
+        pending = dict((fresh.get('settings') or {}).get('clone_spec') or {}, **{str(v): spec for v in vmids})
+        store.set_pool_settings(pool['id'], dict(fresh.get('settings') or {}, clone_spec=pending))
     created, failure, running, waiting = [], None, {}, []
     for i, (vmid, name, node) in enumerate(zip(vmids, names, nodes)):
         if full and i >= FULL_CLONES_AT_ONCE:
@@ -3031,12 +3050,8 @@ def clone_desktops(pool_id):
         threading.Thread(target=ha.as_job(_clone_queue, f"desktop clones for pool {pool['id']}"),
                          args=(pool['cluster_id'], pool['id'], home, template_vmid, vm_type, running, waiting, kw),
                          daemon=True, name=f"vlab-clone-{pool['id']}").start()
-    if created and (cores or memory_mb or disk_gb):
-        fresh = store.get_pool(pool['id']) or pool
-        pending = dict((fresh.get('settings') or {}).get('clone_spec') or {})
-        for c in created:
-            pending[str(c['vmid'])] = {k: v for k, v in (('cores', cores), ('memory', memory_mb), ('disk_gb', disk_gb)) if v}
-        store.set_pool_settings(pool['id'], dict(fresh.get('settings') or {}, clone_spec=pending))
+    if spec:
+        _drop_clone_spec(pool['id'], set(vmids) - {c['vmid'] for c in created})
     if created:
         from pegaprox.api.vlab_netseg import desktop_added as netseg_added
         netseg_added(store.get_pool(pool['id']) or pool)   # 네트워크 분리: unlocked clones move now, the rest within a minute

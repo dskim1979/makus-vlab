@@ -954,6 +954,22 @@ def test_clone_sizes_the_desktops_once_the_copy_is_done(cloning):
     assert str(vmid) not in store.get_pool(pool['id'])['settings']['clone_spec']      # written once
 
 
+def test_the_size_is_pending_before_the_copy_starts(cloning):
+    # a linked clone is done in seconds: a list that sees it unlocked while the run still goes
+    # on must already find its size - and an id that got no desktop keeps none
+    _, admin, mgr, pool = cloning
+    seen = []
+
+    def clone(node, tpl, vm_type, vmid, **kw):
+        seen.append(str(vmid) in (store.get_pool(pool['id'])['settings'].get('clone_spec') or {}))
+        return {'success': True, 'data': 'UPID:1'} if len(seen) < 3 else {'success': False, 'error': 'storage full'}
+    mgr.clone_vm.side_effect = clone
+    r = admin.post(f"/api/vlab/admin/pools/{pool['id']}/clone",
+                   json={'template_vmid': 900, 'count': 3, 'name_prefix': 'lab-e', 'cores': 2})
+    assert r.status_code == 207 and seen == [True, True, True]
+    assert sorted(store.get_pool(pool['id'])['settings']['clone_spec']) == ['310', '311']
+
+
 def test_clone_grows_the_system_disk_and_picks_the_storage(cloning):
     _, admin, mgr, pool = cloning
     url = f"/api/vlab/admin/pools/{pool['id']}/clone"
