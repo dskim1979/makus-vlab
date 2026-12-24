@@ -39,7 +39,7 @@ oddjob-mkhomedir / pam mkhomedir in the template), short names, moavi-users allo
 import logging
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 
 from flask import Blueprint, jsonify, request
 
@@ -363,10 +363,15 @@ def _signed_in(desk):
 
 
 def _age_days(iso):
+    """Days since a store.now() time (UTC, with its offset). The engine's local clock is not UTC on a
+    host with TZ set (Asia/Seoul: every queued desktop looked 9 hours older)."""
     try:
-        return (datetime.now() - datetime.fromisoformat(str(iso)[:19])).total_seconds() / 86400
+        then = datetime.fromisoformat(str(iso))
     except (TypeError, ValueError):
         return 0
+    if then.tzinfo is None:
+        then = then.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - then).total_seconds() / 86400
 
 
 AFTER_RESTART = 'after_restart'   # queue reason: the look once the join's restart is done
