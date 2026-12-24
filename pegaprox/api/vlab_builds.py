@@ -294,6 +294,15 @@ def _ci_link():
     pool = store.get_pool(link['pool_id'])
     if not pool or pool['type'] != 'buildfarm':
         return None, _bad('The pool of this CI connection is gone', 409, code='NO_POOL')
+    # the CI acts as its owner: not once the owner is deleted, disabled or no longer granted the
+    # pool (checked when the connection was made, not after - the token kept running builds)
+    from pegaprox.utils.auth import load_users
+    owner = (load_users() or {}).get(link['owner'])
+    if not owner or not owner.get('enabled', True) or not vn.granted(pool['id'], link['owner']):
+        log_audit('ci', 'vlab.ci.refused', f"CI connection '{link['name']}': its owner {link['owner']} may not use "
+                  f"pool '{pool['name']}' any more", get_client_ip())
+        return None, _bad(f"The owner of this CI connection ({link['owner']}) may not use this pool any more", 403,
+                          code='OWNER_NOT_ALLOWED')
     return dict(link, _pool=pool), None
 
 
