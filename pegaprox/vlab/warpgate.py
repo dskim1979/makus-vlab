@@ -395,13 +395,63 @@ def test_connection(cfg):
         return False, str(e)[:200]
 
 
-def ensure_role(cfg, name='moavi-desk'):
+SHARED_ROLE = 'moavi-desk'          # engines up to 1.5.1: one role on every user and every target
+DESK_ROLE_PREFIX = 'moavi-desk-'    # since 1.5.2: one role per desktop, held by the users who connected to it
+_shared_role_gone = False
+
+
+def is_access_role(name):
+    """A Warpgate role the engine hands out (the old shared one or a desktop's own)."""
+    name = str(name or '')
+    return name == SHARED_ROLE or name.startswith(DESK_ROLE_PREFIX)
+
+
+def ensure_role(cfg, name=SHARED_ROLE):
     """MOAVI Desk 전용 역할을 보장하고 UUID를 돌려준다(대상·사용자 연결용)."""
     for r in _call(cfg, 'GET', '/roles') or []:
         if isinstance(r, dict) and r.get('name') == name:
             return r['id']
     created = _call(cfg, 'POST', '/roles', {'name': name})
     return created['id']
+
+
+def desk_role(cfg, desktop_id):
+    """The access role of one desktop (every protocol's target of it). A user gets it by connecting to
+    that desktop through the portal, so in Warpgate's web UI and with their own SSH keys they reach
+    only the desktops the portal let them open. Drops the old shared role first (drop_shared_role)."""
+    drop_shared_role(cfg)
+    return ensure_role(cfg, f'{DESK_ROLE_PREFIX}{desktop_id}')
+
+
+def drop_shared_role(cfg):
+    """Engines up to 1.5.1 put one moavi-desk role on every user and every target: anyone signed in to
+    Warpgate could open every desktop there, its NLA account included. Delete that role - Warpgate
+    drops its user and target links with it (DELETE /role/<id>, checked in 0.29.2). Once per process;
+    True when it deleted one."""
+    global _shared_role_gone
+    if _shared_role_gone:
+        return False
+    gone = False
+    for r in _call(cfg, 'GET', '/roles') or []:
+        if isinstance(r, dict) and r.get('name') == SHARED_ROLE:
+            code, data = _api('DELETE', f"/role/{r['id']}", cfg['admin_token'], cfg['base_url'], cfg.get('verify_tls'))
+            if code >= 400 and code != 404:
+                raise WarpgateError(f"Warpgate API DELETE /role/{r['id']} -> {code}: {str(data)[:200]}", code)
+            logging.warning('[VLAB] Warpgate: removed the shared moavi-desk role - each desktop has its own role now')
+            gone = True
+    _shared_role_gone = True
+    return gone
+
+
+def drop_desk_role(cfg, desktop_id):
+    """A desktop's targets went: its role goes too, so the users who held it do not get back in when
+    the desktop is connected again later (by its next user)."""
+    name = f'{DESK_ROLE_PREFIX}{desktop_id}'
+    for r in _call(cfg, 'GET', '/roles') or []:
+        if isinstance(r, dict) and r.get('name') == name:
+            code, data = _api('DELETE', f"/role/{r['id']}", cfg['admin_token'], cfg['base_url'], cfg.get('verify_tls'))
+            if code >= 400 and code != 404:
+                raise WarpgateError(f"Warpgate API DELETE /role/{r['id']} -> {code}: {str(data)[:200]}", code)
 
 
 # Warpgate users the engine makes carry this prefix and this description: a portal account named like
@@ -584,12 +634,12 @@ def _sync_target(cfg, ref, label, proto, options, role_id=None):
             else:
                 uuid_val = found[0]['id']
                 _call(cfg, 'PUT', f'/targets/{uuid_val}', body)
-        if role_id:
-            try:
-                _call(cfg, 'POST', f'/targets/{uuid_val}/roles/{role_id}')
-            except WarpgateError as e:
-                if e.status != 409:   # 409 = the role is already on the target
-                    raise
+    if role_id:   # every sync: a target made before 1.5.2 had only the shared role
+        try:
+            _call(cfg, 'POST', f'/targets/{uuid_val}/roles/{role_id}')
+        except WarpgateError as e:
+            if e.status != 409:   # 409 = the role is already on the target
+                raise
     save_mapping(ref, 'desktop', uuid_val, name, proto, options.get('host', ''), options.get('port', 0))
     if proto == 'ssh':
         try:
@@ -771,6 +821,11 @@ def forget_desktop(desktop_id, background=True):
             remove_target(cfg, desktop_id)
         except Exception as e:
             logging.warning(f'[VLAB] Warpgate: targets of {desktop_id} not removed: {str(e)[:200]}')
+            return
+        try:
+            drop_desk_role(cfg, desktop_id)
+        except Exception as e:
+            logging.warning(f'[VLAB] Warpgate: access role of {desktop_id} not removed: {str(e)[:200]}')
 
     if background:
         threading.Thread(target=run, name='vlab-wg-forget', daemon=True).start()
@@ -780,8 +835,8 @@ def forget_desktop(desktop_id, background=True):
 
 def revoke_user(cfg, username, deleted=False):
     """A portal account was disabled, expired or deleted: its Warpgate user (moavi-<id>) loses the
-    moavi-desk role, so its own SSH keys reach no target any more (a connect puts the role back once
-    the account is usable again); deleted, its public keys and SSO sign-in go too. Only a user the
+    desktop access roles, so its own SSH keys reach no target any more (a connect puts a desktop's role
+    back once the account is usable again); deleted, its public keys and SSO sign-in go too. Only a user the
     engine made. True when there was one."""
     try:
         name = wg_user_name(username)
@@ -791,7 +846,7 @@ def revoke_user(cfg, username, deleted=False):
                 and u.get('username') == name and str(u.get('description') or '').startswith(MANAGED_DESC)), None)
     if not uid:
         return False
-    role_ids = {r['id'] for r in (_call(cfg, 'GET', '/roles') or []) if isinstance(r, dict) and r.get('name') == 'moavi-desk'}
+    role_ids = {r['id'] for r in (_call(cfg, 'GET', '/roles') or []) if isinstance(r, dict) and is_access_role(r.get('name'))}
     for r in _call(cfg, 'GET', f'/users/{uid}/roles') or []:
         if isinstance(r, dict) and r.get('id') in role_ids:
             _call(cfg, 'DELETE', f"/users/{uid}/roles/{r['id']}")
@@ -922,7 +977,7 @@ def migrate_legacy_users(cfg):
     if _state('legacy_users_cleaned'):
         return 0, 0
     role_ids = {r['id'] for r in (_call(cfg, 'GET', '/roles') or [])
-                if isinstance(r, dict) and r.get('name') == 'moavi-desk'}
+                if isinstance(r, dict) and is_access_role(r.get('name'))}
     creds = roles = 0
     for u in _call(cfg, 'GET', '/users') or []:
         if not isinstance(u, dict) or str(u.get('username', '')).startswith(USER_PREFIX):
@@ -1104,6 +1159,10 @@ def start_auto_connect(attempts=30, wait=10):
             try:
                 auto_connect()
                 if is_enabled():
+                    try:
+                        drop_shared_role(config(secret=True))
+                    except Exception as e:
+                        logging.warning(f'[VLAB] Warpgate shared role not removed yet: {str(e)[:200]}')
                     migrate_legacy_users(config(secret=True))
                     try:
                         merge_stray_users(config(secret=True))
