@@ -1008,6 +1008,26 @@ def test_a_failed_clone_stops_the_run_and_says_where(cloning):
     assert len(store.list_desktops(pool['id'])) == 1
 
 
+def test_prune_drops_a_new_desktop_whose_copy_failed(cloning):
+    # PVE takes a failed clone's guest away again: past a grace period the 'provisioning' desktop
+    # is pruned like any desktop whose guest is gone - not one still waiting in a clone queue
+    from pegaprox.api import vlab as vlab_api
+    _, admin, mgr, pool = cloning
+    p = store.get_pool(pool['id'])
+    old = store.add_desktop(p, 'pve1', 320, 'lab-f-01', state='provisioning')
+    new = store.add_desktop(p, 'pve1', 321, 'lab-f-02', state='provisioning')
+    queued = store.add_desktop(p, 'pve1', 322, 'lab-f-03', state='provisioning')
+    store.db().execute("UPDATE vlab_desktops SET created_at = '2020-01-01T00:00:00+00:00' WHERE id IN (?, ?)",
+                       (old['id'], queued['id']))
+    vlab_api._queued.add(queued['id'])
+    try:
+        r = admin.post(f"/api/vlab/admin/pools/{pool['id']}/desktops/prune")
+    finally:
+        vlab_api._queued.discard(queued['id'])
+    assert r.status_code == 200 and r.get_json()['removed'] == [320]
+    assert {d['id'] for d in store.list_desktops(pool['id'])} == {new['id'], queued['id']}
+
+
 def test_clone_input_is_checked(cloning):
     _, admin, mgr, pool = cloning
     url = f"/api/vlab/admin/pools/{pool['id']}/clone"
@@ -1947,6 +1967,7 @@ def test_full_clones_beyond_the_first_ones_wait_their_turn(cloning, monkeypatch)
     assert mgr.clone_vm.call_count == v.FULL_CLONES_AT_ONCE == 2
     assert len(store.list_desktops(pool['id'])) == 5
     (target, args), = started
+    assert {c['id'] for c in body if c.get('queued')} <= v._queued        # prune leaves them alone meanwhile
     # run the queue: each round one copy finishes, so the next one starts
     done = set()
     mgr.get_task_status.side_effect = lambda node, upid: ({'status': 'stopped', 'exitstatus': 'OK'} if upid in done
@@ -1960,6 +1981,7 @@ def test_full_clones_beyond_the_first_ones_wait_their_turn(cloning, monkeypatch)
     assert mgr.clone_vm.call_count == 5 and not args[5] and not args[6]   # all started, none left running or waiting
     # the queue turned them ready itself - nobody opened the pool's list
     assert {d['state'] for d in store.list_desktops(pool['id'])} == {'ready'}
+    assert not v._queued
 
 
 def test_a_failed_queued_clone_takes_the_rest_off(cloning, monkeypatch):

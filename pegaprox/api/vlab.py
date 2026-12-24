@@ -2878,7 +2878,18 @@ def _drop_clone_spec(pool_id, vmids):
         store.set_pool_settings(pool_id, dict(pool['settings'], clone_spec={k: v for k, v in pending.items() if k not in gone}))
 
 
+_queued = set()     # desktop ids a _clone_queue still holds: no guest yet, and none missing
+
+
 def _clone_queue(cluster_id, pool_id, home, template_vmid, vm_type, running, waiting, kw):
+    try:
+        _clone_queue_run(cluster_id, pool_id, home, template_vmid, vm_type, running, waiting, kw)
+    finally:
+        _queued.difference_update(running.values())
+        _queued.difference_update(w[0] for w in waiting)
+
+
+def _clone_queue_run(cluster_id, pool_id, home, template_vmid, vm_type, running, waiting, kw):
     """The full clones behind the first ones: one starts each time a running copy finishes, so no
     more than FULL_CLONES_AT_ONCE copy at once. running: {upid: desktop id}; waiting: [(desktop id,
     vmid, name, node)], already listed as 'provisioning'. A failed copy marks its desktop 'error' and
@@ -2892,6 +2903,7 @@ def _clone_queue(cluster_id, pool_id, home, template_vmid, vm_type, running, wai
             if not isinstance(st, dict) or st.get('status') != 'stopped':
                 continue
             running.pop(upid)
+            _queued.discard(did)
             if (st.get('exitstatus') or '') != 'OK':
                 failed = (did, st.get('exitstatus') or 'clone failed')
             else:
@@ -2908,6 +2920,7 @@ def _clone_queue(cluster_id, pool_id, home, template_vmid, vm_type, running, wai
             store.set_state(failed[0], 'error')
             for did, vmid, _name, _node in waiting:
                 store.remove_desktop(did)
+                _queued.discard(did)
             _drop_clone_spec(pool_id, [w[1] for w in waiting])
             log_audit('system', 'vlab.desktop.clone', f"pool {pool_id}: a queued clone failed ({failed[1][:120]}); "
                       f"{len(waiting)} not started were taken off the pool", '')
@@ -3047,6 +3060,8 @@ def clone_desktops(pool_id):
         waiting = []
     if waiting:
         from pegaprox.core import ha
+        _queued.update(running.values())
+        _queued.update(w[0] for w in waiting)
         threading.Thread(target=ha.as_job(_clone_queue, f"desktop clones for pool {pool['id']}"),
                          args=(pool['cluster_id'], pool['id'], home, template_vmid, vm_type, running, waiting, kw),
                          daemon=True, name=f"vlab-clone-{pool['id']}").start()
@@ -3090,10 +3105,27 @@ def remove_desktop(desktop_id):
     return jsonify({'success': True})
 
 
+PROVISION_GRACE = 15 * 60       # seconds a new desktop's guest may take to show up on the cluster
+
+
+def _clone_failed(d):
+    """A 'provisioning' desktop whose guest is not on the cluster: its copy failed (PVE puts a
+    clone's config, locked, there as the task starts, and takes it away when the task fails) -
+    unless it is still waiting in a clone queue, or so new the cluster's list may not show it yet."""
+    if d['id'] in _queued:
+        return False
+    try:
+        age = time.time() - _ts(d['created_at']).timestamp()
+    except (TypeError, ValueError):
+        return False
+    return age > PROVISION_GRACE
+
+
 @bp.route('/api/vlab/admin/pools/<pool_id>/desktops/prune', methods=['POST'])
 @require_auth(perms=['vlab.pool.manage'])
 def prune_desktops(pool_id):
-    """Drop the pool's desktops whose guest is gone from the cluster (deleted in Proxmox)."""
+    """Drop the pool's desktops whose guest is gone from the cluster (deleted in Proxmox), and
+    new ones whose copy failed (_clone_failed) - they would say 'provisioning' for good."""
     pool, err = _pool_or_error(pool_id)
     if err:
         return err
@@ -3102,7 +3134,7 @@ def prune_desktops(pool_id):
         return _bad('Cluster not reachable - cannot tell which guests are gone', 503)
     removed = []
     for d in store.list_desktops(pool_id):
-        if d.get('state') == 'provisioning' or int(d['vmid']) in live:
+        if int(d['vmid']) in live or (d.get('state') == 'provisioning' and not _clone_failed(d)):
             continue
         if d['assigned_user']:
             _acl_set(d['cluster_id'], d['vmid'], d['assigned_user'], False)   # the guest is gone: best effort
