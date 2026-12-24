@@ -2868,12 +2868,12 @@ def _finish_queued(cluster_id, desktop_id):
             logging.warning(f"[VLAB] finishing clone {d.get('vmid')}: {str(e)[:200]}")
 
 
-def _drop_clone_spec(pool_id, vmids):
+def _drop_clone_spec(pool_id, vmids, spec=None):
     """The VMIDs that got no desktop keep no size pending: a later clone into the same id
-    must not take it."""
+    must not take it. With spec, only entries that are still that size (another run's stay)."""
     pool = store.get_pool(pool_id)
     pending = ((pool or {}).get('settings') or {}).get('clone_spec') or {}
-    gone = {str(v) for v in vmids} & set(pending)
+    gone = {k for k in {str(v) for v in vmids} & set(pending) if spec is None or pending[k] == spec}
     if gone:
         store.set_pool_settings(pool_id, dict(pool['settings'], clone_spec={k: v for k, v in pending.items() if k not in gone}))
 
@@ -3066,7 +3066,7 @@ def clone_desktops(pool_id):
                          args=(pool['cluster_id'], pool['id'], home, template_vmid, vm_type, running, waiting, kw),
                          daemon=True, name=f"vlab-clone-{pool['id']}").start()
     if spec:
-        _drop_clone_spec(pool['id'], set(vmids) - {c['vmid'] for c in created})
+        _drop_clone_spec(pool['id'], set(vmids) - {c['vmid'] for c in created}, spec)
     if created:
         from pegaprox.api.vlab_netseg import desktop_added as netseg_added
         netseg_added(store.get_pool(pool['id']) or pool)   # 네트워크 분리: unlocked clones move now, the rest within a minute

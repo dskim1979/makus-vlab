@@ -968,6 +968,11 @@ def test_the_size_is_pending_before_the_copy_starts(cloning):
                    json={'template_vmid': 900, 'count': 3, 'name_prefix': 'lab-e', 'cores': 2})
     assert r.status_code == 207 and seen == [True, True, True]
     assert sorted(store.get_pool(pool['id'])['settings']['clone_spec']) == ['310', '311']
+    # another run's size for the same id stays (only this run's own entries go)
+    from pegaprox.api import vlab as vlab_api
+    store.set_pool_settings(pool['id'], {'clone_spec': {'400': {'cores': 8}, '401': {'cores': 2}}})
+    vlab_api._drop_clone_spec(pool['id'], [400, 401], {'cores': 2})
+    assert store.get_pool(pool['id'])['settings']['clone_spec'] == {'400': {'cores': 8}}
 
 
 def test_clone_grows_the_system_disk_and_picks_the_storage(cloning):
