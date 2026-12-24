@@ -266,3 +266,20 @@ def test_desktops_joined_before_the_look_are_looked_at_again_at_start(env):
     j = directory.join_of(d1['id'])
     assert j['state'] == 'joined' and j['code'] == 'OK' and directory.autojoin_waiting() == {}
     assert "shutdown.exe /r /t 15 /c 'MOAVI Desk: domain join'" not in g.scripts()[-1]   # a pool that joins by hand: no restart
+
+
+def test_how_long_a_desktop_waited_is_counted_in_utc_whatever_the_hosts_zone(monkeypatch):
+    """The queue's `since` is store.now() (UTC with its offset); an engine host with TZ=Asia/Seoul made
+    every queued desktop look 9 hours older (a week off was dropped after 6 days 15 hours)."""
+    from datetime import datetime, timedelta, timezone
+
+    class Seoul(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            utc = datetime.now(timezone.utc)
+            return utc.astimezone(tz) if tz else (utc + timedelta(hours=9)).replace(tzinfo=None)
+    monkeypatch.setattr(vd, 'datetime', Seoul)
+    assert abs(vd._age_days(store.now())) < 0.01
+    week = (datetime.now(timezone.utc) - timedelta(days=7, hours=1)).isoformat(timespec='seconds')
+    assert 7 < vd._age_days(week) < 7.1
+    assert vd._age_days('not a time') == 0

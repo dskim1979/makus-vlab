@@ -239,7 +239,8 @@ def test_tick_notices_expires_reclaims_and_deletes(env, monkeypatch):
     from pegaprox.api import vlab_accounts as va
     from pegaprox.core import ha
     api, seed, admin, alice, sent = env
-    acl, resets = [], []
+    from pegaprox.vlab import warpgate as wg
+    acl, resets, closed = [], [], []
     monkeypatch.setattr(core, '_acl_set', lambda c, v, u, g: acl.append((v, u, g)) or True)
     monkeypatch.setattr(core, '_reset_one', lambda d: resets.append(d['id']))
     pool = store.create_pool('초기화', 'reset', CID)
@@ -259,8 +260,10 @@ def test_tick_notices_expires_reclaims_and_deletes(env, monkeypatch):
     monkeypatch.undo()
     monkeypatch.setattr(core, '_acl_set', lambda c, v, u, g: acl.append((v, u, g)) or True)
     monkeypatch.setattr(core, '_reset_one', lambda d: resets.append(d['id']))
+    monkeypatch.setattr(wg, 'account_closed', lambda u, deleted=False: closed.append((u, deleted)))
     assert va.accounts_tick(today + timedelta(days=6))['expired'] == 1
     assert not seed.db.get_user('alice')['enabled']
+    assert closed == [('alice', False)]                     # no way in through the gateway either
     assert alice.get('/api/vlab/me/pools').status_code == 401
     assert store.get_desktop(desk['id'])['assigned_user'] is None and resets == [desk['id']] and (300, 'alice', False) in acl
     listed = {u['username']: u for u in admin.get('/api/vlab/admin/users?all=1').get_json()['users']}
@@ -273,6 +276,7 @@ def test_tick_notices_expires_reclaims_and_deletes(env, monkeypatch):
     accounts.mark_expiry('alice', expired_at=(today - timedelta(days=31)).isoformat() + 'T00:00:00+00:00')
     assert va.accounts_tick(today)['deleted'] == 1
     assert seed.db.get_user('alice') is None and accounts.get_expiry('alice') is None
+    assert closed[-1] == ('alice', True)
 
 
 # --- 6) terms ------------------------------------------------------------------------------

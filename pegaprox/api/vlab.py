@@ -3220,6 +3220,10 @@ def _reset_one(desk):
         nla_forget(desk['id'])
     except Exception as e:
         logging.warning(f"[VLAB] Warpgate NLA reset for {desk['name']}: {str(e)[:200]}")
+    # nor what the connects set inside it (NLA off for desktop sign-in, the pool's drive / USB switches):
+    # remembered as done, the .rdp went without CredSSP to a desktop that asks for NLA again
+    from pegaprox.vlab import rdp_done
+    rdp_done.forget_desktop(desk['id'])
     policy = _gpu_policy((store.get_pool(desk['pool_id']) or {}).get('settings'))
     if policy:
         e = _apply_gpu(desk, node, policy)

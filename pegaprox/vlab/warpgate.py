@@ -778,6 +778,51 @@ def forget_desktop(desktop_id, background=True):
         run()
 
 
+def revoke_user(cfg, username, deleted=False):
+    """A portal account was disabled, expired or deleted: its Warpgate user (moavi-<id>) loses the
+    moavi-desk role, so its own SSH keys reach no target any more (a connect puts the role back once
+    the account is usable again); deleted, its public keys and SSO sign-in go too. Only a user the
+    engine made. True when there was one."""
+    try:
+        name = wg_user_name(username)
+    except WarpgateError:
+        return False
+    uid = next((u['id'] for u in (_call(cfg, 'GET', '/users') or []) if isinstance(u, dict)
+                and u.get('username') == name and str(u.get('description') or '').startswith(MANAGED_DESC)), None)
+    if not uid:
+        return False
+    role_ids = {r['id'] for r in (_call(cfg, 'GET', '/roles') or []) if isinstance(r, dict) and r.get('name') == 'moavi-desk'}
+    for r in _call(cfg, 'GET', f'/users/{uid}/roles') or []:
+        if isinstance(r, dict) and r.get('id') in role_ids:
+            _call(cfg, 'DELETE', f"/users/{uid}/roles/{r['id']}")
+    if deleted:
+        for kind in ('public-keys', 'sso'):
+            for c in _call(cfg, 'GET', f'/users/{uid}/credentials/{kind}') or []:
+                if isinstance(c, dict) and c.get('id'):
+                    _call(cfg, 'DELETE', f"/users/{uid}/credentials/{kind}/{c['id']}")
+    return True
+
+
+def account_closed(username, deleted=False, background=True):
+    """revoke_user for a portal account that was disabled, expired or deleted. Best effort, off the
+    request thread; a failure is logged."""
+    if not is_enabled():
+        return
+    cfg = config(secret=True)
+
+    def run():
+        try:
+            if revoke_user(cfg, username, deleted):
+                logging.info(f"[VLAB] Warpgate: gateway access of {username} taken away ({'deleted' if deleted else 'disabled'})")
+        except Exception as e:
+            logging.warning(f'[VLAB] Warpgate: gateway access of {username} not taken away: {str(e)[:200]}')
+
+    if background:
+        threading.Thread(target=run, name='vlab-wg-revoke', daemon=True).start()
+    else:
+        run()
+
+
 def issue_ticket(cfg, username, target_name, ttl_seconds=TICKET_TTL_SECONDS):
     """그 사용자 + 그 대상에만 쓸 수 있는 1회용·단시간 티켓을 발급한다.
     반환: (ticket_dict, secret). secret은 저장하지 말고 응답에만 싣는다."""
