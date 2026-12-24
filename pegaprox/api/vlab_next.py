@@ -3803,7 +3803,10 @@ def _vm_view(desk, vm, node, raw):
             parts = v.split(',')
             opts = dict(p.split('=', 1) for p in parts if '=' in p)
             model = parts[0].split('=')[0] if parts else ''
-            mac = parts[0].split('=', 1)[1] if parts and '=' in parts[0] else opts.get('hwaddr', '')
+            if desk['vm_type'] == 'lxc':     # name=eth0,...,hwaddr=<mac>
+                mac = opts.get('hwaddr', '')
+            else:                             # <model>=<mac>,...
+                mac = parts[0].split('=', 1)[1] if parts and '=' in parts[0] else opts.get('macaddr', '')
             nets.append({'key': k, 'model': opts.get('name', model) if desk['vm_type'] == 'lxc' else model,
                          'mac': mac, 'bridge': opts.get('bridge', ''), 'tag': int(opts['tag']) if str(opts.get('tag', '')).isdigit() else None,
                          'firewall': opts.get('firewall') == '1'})

@@ -1005,6 +1005,8 @@ def test_desktop_network_change_keeps_the_rest_of_the_nic(env):
     ct = store.add_desktop(pool, 'pve1', 301, 'ct-01', 'lxc')
     mgr.get_vm_config.return_value = {'success': True, 'config': {'raw': {
         'hostname': 'ct-01', 'net0': 'name=eth0,bridge=vmbr0,hwaddr=BC:24:11:00:00:02,ip=192.168.10.5/24,gw=192.168.10.1,type=veth'}}}
+    nic = admin.get(f"/api/vlab/admin/desktops/{ct['id']}/vm").get_json()['vm']['networks'][0]
+    assert (nic['model'], nic['mac'], nic['bridge']) == ('eth0', 'BC:24:11:00:00:02', 'vmbr0')    # the MAC showed as 'eth0'
     r = admin.put(f"/api/vlab/admin/desktops/{ct['id']}/vm/networks/net0", json={'bridge': 'vmbr1'})
     assert r.status_code == 200, r.get_json()
     assert mgr.update_vm_config.call_args[0][2:] == ('lxc', {
