@@ -968,6 +968,9 @@ def test_desktop_vm_settings_and_changes(env):
     assert viewer.put(f'{base}/vm/hardware', json={'cores': 8}).status_code == 403
     assert admin.put(f'{base}/vm/hardware', json={'cores': 0}).status_code == 400
     assert admin.put(f'{base}/vm/hardware', json={}).status_code == 400
+    # JSON lets Infinity through; int() of it raised OverflowError, a 500
+    r = admin.put(f'{base}/vm/hardware', data='{"cores": Infinity}', content_type='application/json')
+    assert r.status_code == 400
     r = admin.put(f'{base}/vm/hardware', json={'cores': 8, 'memory_mb': 16384})
     assert r.status_code == 200 and r.get_json()['needs_restart'] is True        # 300 is running
     assert mgr.update_vm_config.call_args[0][3] == {'cores': 8, 'memory': 16384}

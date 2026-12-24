@@ -167,7 +167,7 @@ def _int(data, key, lo, hi, default=None):
         v = default
     try:
         v = int(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):   # OverflowError: Infinity, which JSON lets through
         raise ValueError(f'{key} must be a number')
     if not lo <= v <= hi:
         raise ValueError(f'{key} must be {lo} to {hi}')
@@ -2069,7 +2069,7 @@ def put_pool_grants(pool_id):
     if 'max_sessions' in data:
         try:
             ms = int(data['max_sessions'])
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return _bad('max_sessions must be a number')
         if not 1 <= ms <= 500:
             return _bad('max_sessions must be 1 to 500')
