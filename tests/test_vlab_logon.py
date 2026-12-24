@@ -352,6 +352,26 @@ def test_portal_admins_get_no_logon_certificate_unless_allowed(sso):
     assert logon_ca.eligible('alice', sso['desk']['id']) == (True, '')
 
 
+def test_someone_elses_armed_certificate_is_cleared_when_this_user_gets_none(sso):
+    """alice's sign-in is armed in the VM; root (an administrator, refused a certificate) connects to
+    the same desktop within the certificate's minutes: the VM forgets alice's, or root's RDP session
+    would be signed in as alice."""
+    g, desk = sso['g'], sso['desk']
+    pool = store.get_pool(desk['pool_id'])
+    sso['admin'].put(f"/api/vlab/admin/pools/{pool['id']}/policy", json={'desktop_sso': True})
+    pool = store.get_pool(pool['id'])
+    with sso['api'].app.test_request_context('/'):
+        assert vlab_logon.arm(desk, sso['mgr'], 'pve1', 'alice')[0]
+        clears = lambda: sum(1 for d in g.execs() if d['command'][-1] == 'clear')
+        assert vlab_logon.arm_for_connect(desk, sso['mgr'], 'pve1', 'root', pool) is False
+    assert clears() == 1
+    row = logon_ca.issued(1, desktop_id=desk['id'])[0]
+    assert row['username'] == 'alice' and row['state'] == 'cleared'
+    with sso['api'].app.test_request_context('/'):                   # nothing armed any more: no second clear
+        vlab_logon.arm_for_connect(desk, sso['mgr'], 'pve1', 'root', pool)
+    assert clears() == 1
+
+
 def test_a_failed_arm_never_blocks_the_connect(sso, monkeypatch):
     """The connect route goes on to the sign-in screen when arming fails, and says so in the audit."""
     pool = store.get_pool(sso['desk']['pool_id'])
