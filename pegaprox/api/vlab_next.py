@@ -3983,15 +3983,16 @@ def desktop_vm_network(desktop_id, net):
     raw = _raw_config(mgr, node, desk)
     if raw is None:
         return _bad('Could not read the VM config', 502)
-    cur = next((n for n in _vm_view(desk, vm, node, raw)['networks'] if n['key'] == net), None)
-    if not cur:
+    if not isinstance(raw.get(net), str) or not raw[net].strip():
         return _bad('Unknown network device', 404)
-    cfg = {'bridge': bridge, 'tag': tag, 'firewall': cur['firewall'], 'macaddr': cur['mac']}
-    if desk['vm_type'] == 'qemu':
-        cfg['model'] = cur['model'] or 'virtio'
-    else:
-        cfg['name'] = cur['model'] or 'eth0'
-    e = _failed(mgr.update_network(node, int(desk['vmid']), desk['vm_type'], net, cfg), 'network update')
+    # only bridge and tag change: the rest of the NIC (MAC, model, queues, MTU, rate, a container's
+    # name, hwaddr and IP settings) is written back as it was - the manager's update_network would
+    # rebuild it from a few fields and drop the others (a container lost its IP settings and MAC)
+    parts = [p for p in raw[net].split(',') if p and p.split('=', 1)[0] not in ('bridge', 'tag')]
+    parts.insert(1 if parts else 0, f'bridge={bridge}')
+    if tag:
+        parts.append(f'tag={tag}')
+    e = _failed(mgr.update_vm_config(node, int(desk['vmid']), desk['vm_type'], {net: ','.join(parts)}), 'network update')
     if e:
         return e
     return _vm_change(desk, vm, f"{net} bridge={bridge} vlan={tag or '-'}")

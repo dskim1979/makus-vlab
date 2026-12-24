@@ -988,9 +988,28 @@ def test_desktop_vm_settings_and_changes(env):
     assert admin.put(f'{base}/vm/networks/net0', json={'bridge': 'vmbr1', 'tag': 5000}).status_code == 400
     r = admin.put(f'{base}/vm/networks/net0', json={'bridge': 'vmbr1', 'tag': None})
     assert r.status_code == 200 and r.get_json()['needs_restart'] is True
-    cfg = mgr.update_network.call_args[0][4]
-    assert cfg == {'bridge': 'vmbr1', 'tag': None, 'firewall': True, 'macaddr': 'BC:24:11:00:00:01', 'model': 'virtio'}
+    assert mgr.update_vm_config.call_args[0][3] == {'net0': 'virtio=BC:24:11:00:00:01,bridge=vmbr1,firewall=1'}
     assert admin.put(f'{base}/vm/networks/net7', json={'bridge': 'vmbr1'}).status_code == 404
+
+
+def test_desktop_network_change_keeps_the_rest_of_the_nic(env):
+    # the NIC was rebuilt from model, MAC, bridge, tag and firewall only: multiqueue and MTU went,
+    # and a container lost its IP settings and its MAC (hwaddr) - no network after the change
+    raw = dict(RAW, net0='virtio=BC:24:11:00:00:01,bridge=vmbr0,queues=4,mtu=1400,tag=20')
+    _, mgr, admin, _, _, desk = _vm_env(env, raw)
+    base = f"/api/vlab/admin/desktops/{desk['id']}"
+    assert admin.put(f'{base}/vm/networks/net0', json={'bridge': 'vmbr1', 'tag': 30}).status_code == 200
+    assert mgr.update_vm_config.call_args[0][3] == {'net0': 'virtio=BC:24:11:00:00:01,bridge=vmbr1,queues=4,mtu=1400,tag=30'}
+    store.remove_desktop(desk['id'])
+    pool = store.create_pool('CT', 'dedicated', CID)
+    ct = store.add_desktop(pool, 'pve1', 301, 'ct-01', 'lxc')
+    mgr.get_vm_config.return_value = {'success': True, 'config': {'raw': {
+        'hostname': 'ct-01', 'net0': 'name=eth0,bridge=vmbr0,hwaddr=BC:24:11:00:00:02,ip=192.168.10.5/24,gw=192.168.10.1,type=veth'}}}
+    r = admin.put(f"/api/vlab/admin/desktops/{ct['id']}/vm/networks/net0", json={'bridge': 'vmbr1'})
+    assert r.status_code == 200, r.get_json()
+    assert mgr.update_vm_config.call_args[0][2:] == ('lxc', {
+        'net0': 'name=eth0,bridge=vmbr1,hwaddr=BC:24:11:00:00:02,ip=192.168.10.5/24,gw=192.168.10.1,type=veth'})
+    assert not mgr.update_network.called
 
 
 def test_desktop_snapshots(env):
