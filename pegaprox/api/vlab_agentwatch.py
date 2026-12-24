@@ -21,12 +21,15 @@ from pegaprox.vlab import store
 
 AGENT_STUCK_AFTER = 15 * 60     # running, and no answer from its agent, this long: one restart
 AGENT_REBOOT_WAIT = 15 * 60     # still no answer this long after that restart: given up (AGENT_DOWN)
+# not seen silent for this long: whether it answered meanwhile is not known (a join that went through
+# says nothing here), so the silence is counted again from now - not from a moment days ago
+AGENT_SEEN_GAP = 2 * AGENT_STUCK_AFTER
 
 AGENT_DOWN_TEXT = ('the QEMU guest agent stopped answering and still does not after a restart: '
                    'check the QEMU Guest Agent service in the desktop (and agent: 1 on the VM)')
 
 _lock = threading.Lock()
-_silent = {}                    # (cluster id, vmid) -> {'since': ts, 'restarted': ts or 0, 'gave_up': bool}
+_silent = {}                    # (cluster id, vmid) -> {'since': ts, 'restarted': ts or 0, 'gave_up': bool, 'seen': ts}
 
 
 def answered(desk):
@@ -41,7 +44,10 @@ def silent(desk, who='system'):
     key = (desk.get('cluster_id'), int(desk.get('vmid') or 0))
     now = time.time()
     with _lock:
-        s = _silent.setdefault(key, {'since': now, 'restarted': 0, 'gave_up': False})
+        s = _silent.get(key)
+        if s is None or (not s['gave_up'] and now - s.get('seen', now) > AGENT_SEEN_GAP):
+            s = _silent[key] = {'since': now, 'restarted': 0, 'gave_up': False}
+        s['seen'] = now
         if s['gave_up']:
             return 'gave_up'
         if s['restarted']:
