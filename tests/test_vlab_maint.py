@@ -339,6 +339,23 @@ def test_restart_when_nobody_is_on_it_waits_for_the_session_to_end(mt):
     assert item['detail'] == '3/3 installed' and item['rebooted']
 
 
+def test_restart_when_nobody_is_on_it_waits_while_the_agent_cannot_tell(mt):
+    """After the install the agent does not answer get-users (busy, restarting): someone may be on
+    the desktop - an .rdp session opened hours ago is no longer 'recent' - so no restart until it can tell."""
+    g = mt['g']
+    _job(mt, kind='update', targets=[{'cluster_id': CID, 'vmid': 113}], restart='idle')
+    at = datetime.combine(datetime.now().date(), datetime.min.time()) + timedelta(hours=2, minutes=1)
+    _tick(mt, at)
+    store.start_session('alice', mt['desks'][113], 'rdp', '10.0.0.1')
+    store.db().execute("UPDATE vlab_sessions SET started_at = '2026-01-01T00:00:00+00:00'")
+    g.finish(113, found=1, installed=1, method='com', reboot=True)
+    g.no_users.add(113)
+    _tick(mt, at)
+    assert 'restarts' not in g.results
+    g.no_users.discard(113)
+    assert _tick(mt, at)['restarted'] == 1 and g.results['restarts'] == [113]
+
+
 def test_a_lost_script_is_read_from_its_result_file(mt):
     g = mt['g']
     _job(mt, targets=[{'cluster_id': CID, 'vmid': 113}])

@@ -470,6 +470,7 @@ def create_run(job, trigger='schedule', who='system', window_end=None, key=None)
 # --- one round ----------------------------------------------------------------------------------
 
 PORTAL_SESSION_TRUST = 4 * 3600   # without a guest agent answer, a portal session this young counts as in use
+WHO_UNKNOWN = 'unknown (the guest agent does not say who is signed in)'
 
 
 # The Windows sessions that are Active (someone at the screen or on a live RDP connection), by name;
@@ -544,6 +545,9 @@ def _busy(item, node=None):
         if active is not None:
             return ', '.join(active)[:100]
         return ', '.join(sorted({str(u['user']) for u in users}))[:100]
+    if node is None and live and live.get('status') == 'running':
+        # before a restart, not knowing is not 'nobody': an .rdp user of hours ago has no recent portal row
+        return WHO_UNKNOWN
     if not desk:
         return ''
     from pegaprox.api.vlab_next import _age
@@ -802,7 +806,7 @@ def maint_tick(now=None):
                         done['waiting'] += 1
                     continue
                 left = _busy(item)                       # signed in but not active: a disconnected session
-                note = f'disconnected: {left}' if left else ''
+                note = f'disconnected: {left}' if left and left != WHO_UNKNOWN else ''
                 if not ha.confirm_step(f"maintenance {run['kind']} on qemu/{item['vmid']}"):
                     return done
                 if _start_item(run, item, mgr, node, note):
