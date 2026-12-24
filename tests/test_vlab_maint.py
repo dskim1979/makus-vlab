@@ -152,6 +152,9 @@ def test_a_window_is_found_daily_weekly_once_and_across_midnight():
     once = dict(job, start_time='02:00', end_time='04:00', repeat='once', run_date='2026-12-01')
     assert m.occurrence(once, datetime(2026, 12, 1, 2, 30)) and not m.occurrence(once, datetime(2026, 12, 2, 2, 30))
     assert m.next_start(weekly, datetime(2026, 11, 29, 5, 0)) == '2026-12-06T02:00'
+    # a one-off set weeks ahead opens then (not 'never'), one in the past never
+    assert m.next_start(once, datetime(2026, 11, 10, 9, 0)) == '2026-12-01T02:00'
+    assert m.next_start(once, datetime(2026, 12, 1, 3, 0)) == ''
 
 
 def test_a_job_is_checked_before_it_is_kept(mt):

@@ -400,6 +400,12 @@ def next_start(job, now=None):
     if not job.get('enabled'):
         return ''
     now = now or datetime.now()
+    if job['repeat'] == 'once':          # its day may be weeks ahead
+        try:
+            start, _end = _window(job, datetime.strptime(job.get('run_date') or '', '%Y-%m-%d').date())
+        except ValueError:
+            return ''
+        return start.isoformat(timespec='minutes') if start > now else ''
     for ahead in range(0, 8):
         day = (now + timedelta(days=ahead)).date()
         if not _runs_on(job, day):
