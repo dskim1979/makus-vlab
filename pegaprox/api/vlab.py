@@ -206,14 +206,44 @@ def _take_base(desk, node):
     mgr = cluster_managers.get(desk['cluster_id'])
     if not mgr:
         return 'Cluster not connected'
+    old_gone = False
     if desk.get('base_snap'):
-        mgr.delete_snapshot(node, int(desk['vmid']), desk['vm_type'], desk['base_snap'])
+        d = mgr.delete_snapshot(node, int(desk['vmid']), desk['vm_type'], desk['base_snap'])
+        # PVE deletes in a task: the new base under the same name must wait for it, or it is
+        # refused (name in use / VM locked) with the old base already on its way out
+        old_gone = isinstance(d, dict) and bool(d.get('success'))
+        upid = d.get('task') if old_gone else None
+        if isinstance(upid, str) and upid:
+            st = _wait_task(mgr, node, upid, BASE_DELETE_WAIT)
+            if st is None:
+                store.set_base_snap(desk['id'], '')     # on its way out: no reset back to it
+                return 'the old base snapshot is still being deleted - try again shortly'
+            if str(st.get('exitstatus') or '') not in ('OK', 'WARNINGS'):
+                return f"the old base snapshot could not be deleted: {str(st.get('exitstatus') or '')[:200]}"
     r = mgr.create_snapshot(node, int(desk['vmid']), desk['vm_type'], BASE_SNAP,
                             'vLAB base: reset goes back here', False)
     if not isinstance(r, dict) or not r.get('success'):
+        if old_gone:
+            # the old base is gone: a reset must not roll back to a snapshot that is not there
+            store.set_base_snap(desk['id'], '')
         return str((r or {}).get('error') if isinstance(r, dict) else r) or 'snapshot failed'
     store.set_base_snap(desk['id'], BASE_SNAP)
     return None
+
+
+BASE_DELETE_WAIT = 120      # seconds the old base's delete task may take before the new one is taken
+
+
+def _wait_task(mgr, node, upid, timeout):
+    """The task's final status ({status: 'stopped', exitstatus}) once it ends, None on timeout."""
+    end = time.monotonic() + timeout
+    while True:
+        st = mgr.get_task_status(node, upid)
+        if isinstance(st, dict) and st.get('status') == 'stopped':
+            return st
+        if time.monotonic() >= end:
+            return None
+        time.sleep(1)
 
 
 def _apply_clone_spec(d, node):

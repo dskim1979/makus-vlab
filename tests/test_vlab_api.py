@@ -1090,6 +1090,30 @@ def test_retaking_the_base_replaces_the_old_one(resettable):
     assert mgr.create_snapshot.call_count == 2
 
 
+def test_retaking_the_base_waits_for_the_old_one_to_be_deleted(resettable):
+    # PVE deletes a snapshot in a task: the new 'vlab-base' is taken only once that task ended
+    _, admin, mgr, pool = resettable
+    desk = _cloned_and_finished(admin, mgr, pool, n=1)[0]
+    order = []
+    mgr.delete_snapshot.return_value = {'success': True, 'task': 'UPID:pve1:del'}
+    mgr.get_task_status.side_effect = lambda node, upid: order.append('status') or {'status': 'stopped', 'exitstatus': 'OK'}
+    mgr.create_snapshot.side_effect = lambda *a, **k: order.append('create') or {'success': True}
+    assert admin.post(f"/api/vlab/admin/desktops/{desk['id']}/base").status_code == 200
+    assert order == ['status', 'create']
+    mgr.get_task_status.assert_called_with('pve1', 'UPID:pve1:del')
+
+
+def test_a_failed_retake_leaves_no_base_to_reset_to(resettable):
+    # the old base was deleted and the new one refused: a reset must not roll back to nothing
+    _, admin, mgr, pool = resettable
+    desk = _cloned_and_finished(admin, mgr, pool, n=1)[0]
+    mgr.create_snapshot.return_value = {'success': False, 'error': 'VM is locked (another operation in progress)'}
+    assert admin.post(f"/api/vlab/admin/desktops/{desk['id']}/base").status_code == 502
+    assert not store.get_desktop(desk['id'])['base_snap']
+    assert admin.post(f"/api/vlab/admin/desktops/{desk['id']}/reset").status_code == 409
+    assert not mgr.rollback_snapshot.called
+
+
 def test_reset_rolls_back_to_the_base(resettable):
     _, admin, mgr, pool = resettable
     desk = _cloned_and_finished(admin, mgr, pool, n=1)[0]
