@@ -755,6 +755,10 @@ def test_create_vm_checks_the_wizard_fields_then_the_core_creates(env):
     assert admin.post(url, json={**win11, 'storage': 'local-lvm,cache=unsafe'}).status_code == 400
     assert admin.post(url, json={**win11, 'net_bridge': 'vmbr0,tag=5'}).status_code == 400
     assert admin.post(url, json={**win11, 'iso': 'local:images/x.qcow2'}).status_code == 400
+    # the storage part of an ISO ends up in the drive string (<iso>,media=cdrom) as it is
+    assert admin.post(url, json={**win11, 'iso': 'local,aio=native:iso/Win11.iso'}).status_code == 400
+    assert admin.post(url, json={**win11, 'virtio_iso': 'x=y:iso/virtio-win.iso'}).status_code == 400
+    assert not mgr.create_vm.called
     assert admin.post(url, json={**win11, 'hookscript': 'local:snippets/x'}).status_code == 400
     assert admin.post(url, json={**win11, 'vmid': 300}).status_code == 409       # taken
     assert alice.post(url, json=win11).status_code == 403

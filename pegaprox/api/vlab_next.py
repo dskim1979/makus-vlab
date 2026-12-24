@@ -3279,7 +3279,9 @@ def _flag(v):
 
 
 def _iso_ref(v):
-    return isinstance(v, str) and _iso_volid(v.split(':', 1)[0], v)
+    # the storage part goes into the drive string too (<volid>,media=cdrom): no ',' or '=' there either
+    return (isinstance(v, str) and bool(_STORE_RE.fullmatch(v.split(':', 1)[0]))
+            and _iso_volid(v.split(':', 1)[0], v))
 
 
 # what the wizard sends, and what each may hold. The core writes several into drive strings
