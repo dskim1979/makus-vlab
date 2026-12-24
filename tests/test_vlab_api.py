@@ -106,6 +106,19 @@ def test_assignment_keeps_other_users_on_the_same_acl(env, seed):
     assert _acl_users(300) == ['ops']
 
 
+def test_a_container_added_without_a_type_is_a_container(env):
+    # the cluster says what the guest is: a container is not taken in as a qemu VM
+    api, admin, _, _, _ = env
+    from pegaprox.globals import cluster_managers
+    cluster_managers[CID].get_vm_resources.return_value = RES + [
+        {'vmid': 320, 'node': 'pve1', 'name': 'ct-lab', 'type': 'lxc', 'status': 'running'}]
+    pool, _ = _pool_with_desktop(admin)
+    url = f"/api/vlab/admin/pools/{pool['id']}/desktops"
+    assert admin.post(url, json={'vmid': 320, 'type': 'qemu'}).status_code == 400
+    r = admin.post(url, json={'vmid': 320})
+    assert r.status_code == 201 and r.get_json()['desktop']['vm_type'] == 'lxc'
+
+
 def test_a_stopped_guest_shows_as_stopped(env):
     _, admin, alice, _, _ = env
     _, desk = _pool_with_desktop(admin, vmid=301)

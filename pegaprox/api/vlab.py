@@ -2778,6 +2778,12 @@ def add_desktop(pool_id):
     vm = live.get(vmid)
     if live and vm is None:
         return _bad(f'Guest {vmid} not found on the cluster', 404)
+    if vm and vm.get('type') in ('qemu', 'lxc'):
+        # the cluster knows what the guest is: a container taken in as 'qemu' (no type sent)
+        # would have every power, console and snapshot call go to the wrong PVE path
+        if data.get('type') and data['type'] != vm['type']:
+            return _bad(f"Guest {vmid} is a {'container (lxc)' if vm['type'] == 'lxc' else 'VM (qemu)'}, not {data['type']}")
+        vm_type = vm['type']
     if vm and vm.get('template'):
         return _bad(f'Guest {vmid} is a template - create desktops from it instead')
     node = str(data.get('node') or (vm or {}).get('node') or '').strip()
