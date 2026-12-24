@@ -747,6 +747,7 @@ AUTOMATIONS = {
     # (the Warpgate admin API and the DB only, no cluster)
     ('pegaprox/vlab/warpgate.py', 'start_auto_connect'): (1, 'read'),
     ('pegaprox/vlab/warpgate.py', 'forget_desktop'): (1, 'read'),
+    ('pegaprox/vlab/warpgate.py', 'account_closed'): (1, 'read'),       # Warpgate API only, no cluster change
     ('pegaprox/vlab/warpgate.py', 'resync_targets'): (1, 'read'),
     # MOAVI Desk: a desktop's RDP setup (guest agent) behind a connect whose RDP port already answers
     ('pegaprox/api/vlab_next.py', 'rdp_prepare'): (1, 'carry'),

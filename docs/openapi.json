@@ -51459,7 +51459,7 @@
             "description": "Insufficient permissions"
           }
         },
-        "summary": "Drop the pool's desktops whose guest is gone from the cluster (deleted in Proxmox).",
+        "summary": "Drop the pool's desktops whose guest is gone from the cluster (deleted in Proxmox), and new ones whose copy failed (_clone_failed) - they would say 'provisioning' for good.",
         "parameters": [
           {
             "name": "pool_id",
