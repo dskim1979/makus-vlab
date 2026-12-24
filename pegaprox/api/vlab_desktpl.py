@@ -114,6 +114,9 @@ def _row(r, with_log=False):
     out['result'] = json.loads(r['result'] or '{}')
     opts = json.loads(r['options'] or '{}')
     out['options'] = {k: v for k, v in opts.items() if k not in ('admin_password',)}
+    if out['options'].get('product_key'):
+        # a Windows licence key is no setting to show everyone who may look at the builds (vlab.pool.view)
+        out['options']['product_key'] = '*****-*****-*****-*****-' + str(opts['product_key'])[-5:]
     if out['status'] in ('queued', 'running') and r['id'] not in _live:
         out['status'] = 'interrupted'          # the engine restarted under it; the VM is left as it was
     if with_log:
