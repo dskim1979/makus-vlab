@@ -3107,7 +3107,9 @@ def assign_desktop(desktop_id):
     data = request.get_json(silent=True) or {}
     username = data.get('username')
     username = str(username).strip() if username else None
-    if username and not get_db().get_user(username):
+    # only an account the caller may see (their own tenant's): an admin of one tenant must not
+    # hand a desktop - and its VM ACL grant - to another tenant's user
+    if username and (not get_db().get_user(username) or username not in _visible_users()):
         return _bad('User not found', 404)
     previous = desk['assigned_user']
     if previous == username:

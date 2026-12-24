@@ -329,6 +329,22 @@ def test_assignable_users_stay_inside_a_tenant(api, seed):
     assert 'acme_user' in names and 'other_user' not in names
 
 
+def test_a_desktop_is_not_given_to_another_tenants_user(api, seed):
+    mgr = api.make_fake_manager(CID, get_vm_resources=RES)
+    mgr.is_connected = True
+    api.set_manager(CID, mgr)
+    seed.tenant('acme', [CID])
+    seed.user('acme_admin', role='admin', tenant_id='acme')
+    seed.user('acme_user', role='user', tenant_id='acme')
+    seed.user('other_user', role='user')
+    acme = api.as_user(seed.db.get_user('acme_admin') | {'username': 'acme_admin'})
+    _, desk = _pool_with_desktop(acme)
+    url = f"/api/vlab/admin/desktops/{desk['id']}/assign"
+    assert acme.put(url, json={'username': 'other_user'}).status_code == 404
+    assert _acl_users(300) == []
+    assert acme.put(url, json={'username': 'acme_user'}).status_code == 200
+
+
 def test_all_desktops_lists_every_pool(env):
     _, admin, _, _, _ = env
     pool, desk = _pool_with_desktop(admin)
