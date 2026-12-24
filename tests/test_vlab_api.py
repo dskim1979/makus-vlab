@@ -106,6 +106,19 @@ def test_assignment_keeps_other_users_on_the_same_acl(env, seed):
     assert _acl_users(300) == ['ops']
 
 
+def test_a_container_added_without_a_type_is_a_container(env):
+    # the cluster says what the guest is: a container is not taken in as a qemu VM
+    api, admin, _, _, _ = env
+    from pegaprox.globals import cluster_managers
+    cluster_managers[CID].get_vm_resources.return_value = RES + [
+        {'vmid': 320, 'node': 'pve1', 'name': 'ct-lab', 'type': 'lxc', 'status': 'running'}]
+    pool, _ = _pool_with_desktop(admin)
+    url = f"/api/vlab/admin/pools/{pool['id']}/desktops"
+    assert admin.post(url, json={'vmid': 320, 'type': 'qemu'}).status_code == 400
+    r = admin.post(url, json={'vmid': 320})
+    assert r.status_code == 201 and r.get_json()['desktop']['vm_type'] == 'lxc'
+
+
 def test_a_stopped_guest_shows_as_stopped(env):
     _, admin, alice, _, _ = env
     _, desk = _pool_with_desktop(admin, vmid=301)
@@ -314,6 +327,22 @@ def test_assignable_users_stay_inside_a_tenant(api, seed):
     acme = api.as_user(seed.db.get_user('acme_admin') | {'username': 'acme_admin'})
     names = [u['username'] for u in acme.get('/api/vlab/admin/users').get_json()['users']]
     assert 'acme_user' in names and 'other_user' not in names
+
+
+def test_a_desktop_is_not_given_to_another_tenants_user(api, seed):
+    mgr = api.make_fake_manager(CID, get_vm_resources=RES)
+    mgr.is_connected = True
+    api.set_manager(CID, mgr)
+    seed.tenant('acme', [CID])
+    seed.user('acme_admin', role='admin', tenant_id='acme')
+    seed.user('acme_user', role='user', tenant_id='acme')
+    seed.user('other_user', role='user')
+    acme = api.as_user(seed.db.get_user('acme_admin') | {'username': 'acme_admin'})
+    _, desk = _pool_with_desktop(acme)
+    url = f"/api/vlab/admin/desktops/{desk['id']}/assign"
+    assert acme.put(url, json={'username': 'other_user'}).status_code == 404
+    assert _acl_users(300) == []
+    assert acme.put(url, json={'username': 'acme_user'}).status_code == 200
 
 
 def test_all_desktops_lists_every_pool(env):
@@ -925,6 +954,27 @@ def test_clone_sizes_the_desktops_once_the_copy_is_done(cloning):
     assert str(vmid) not in store.get_pool(pool['id'])['settings']['clone_spec']      # written once
 
 
+def test_the_size_is_pending_before_the_copy_starts(cloning):
+    # a linked clone is done in seconds: a list that sees it unlocked while the run still goes
+    # on must already find its size - and an id that got no desktop keeps none
+    _, admin, mgr, pool = cloning
+    seen = []
+
+    def clone(node, tpl, vm_type, vmid, **kw):
+        seen.append(str(vmid) in (store.get_pool(pool['id'])['settings'].get('clone_spec') or {}))
+        return {'success': True, 'data': 'UPID:1'} if len(seen) < 3 else {'success': False, 'error': 'storage full'}
+    mgr.clone_vm.side_effect = clone
+    r = admin.post(f"/api/vlab/admin/pools/{pool['id']}/clone",
+                   json={'template_vmid': 900, 'count': 3, 'name_prefix': 'lab-e', 'cores': 2})
+    assert r.status_code == 207 and seen == [True, True, True]
+    assert sorted(store.get_pool(pool['id'])['settings']['clone_spec']) == ['310', '311']
+    # another run's size for the same id stays (only this run's own entries go)
+    from pegaprox.api import vlab as vlab_api
+    store.set_pool_settings(pool['id'], {'clone_spec': {'400': {'cores': 8}, '401': {'cores': 2}}})
+    vlab_api._drop_clone_spec(pool['id'], [400, 401], {'cores': 2})
+    assert store.get_pool(pool['id'])['settings']['clone_spec'] == {'400': {'cores': 8}}
+
+
 def test_clone_grows_the_system_disk_and_picks_the_storage(cloning):
     _, admin, mgr, pool = cloning
     url = f"/api/vlab/admin/pools/{pool['id']}/clone"
@@ -961,6 +1011,26 @@ def test_a_failed_clone_stops_the_run_and_says_where(cloning):
     assert body['failed']['vmid'] == 311 and 'storage full' in body['failed']['error']
     assert mgr.clone_vm.call_count == 2
     assert len(store.list_desktops(pool['id'])) == 1
+
+
+def test_prune_drops_a_new_desktop_whose_copy_failed(cloning):
+    # PVE takes a failed clone's guest away again: past a grace period the 'provisioning' desktop
+    # is pruned like any desktop whose guest is gone - not one still waiting in a clone queue
+    from pegaprox.api import vlab as vlab_api
+    _, admin, mgr, pool = cloning
+    p = store.get_pool(pool['id'])
+    old = store.add_desktop(p, 'pve1', 320, 'lab-f-01', state='provisioning')
+    new = store.add_desktop(p, 'pve1', 321, 'lab-f-02', state='provisioning')
+    queued = store.add_desktop(p, 'pve1', 322, 'lab-f-03', state='provisioning')
+    store.db().execute("UPDATE vlab_desktops SET created_at = '2020-01-01T00:00:00+00:00' WHERE id IN (?, ?)",
+                       (old['id'], queued['id']))
+    vlab_api._queued.add(queued['id'])
+    try:
+        r = admin.post(f"/api/vlab/admin/pools/{pool['id']}/desktops/prune")
+    finally:
+        vlab_api._queued.discard(queued['id'])
+    assert r.status_code == 200 and r.get_json()['removed'] == [320]
+    assert {d['id'] for d in store.list_desktops(pool['id'])} == {new['id'], queued['id']}
 
 
 def test_clone_input_is_checked(cloning):
@@ -1088,6 +1158,30 @@ def test_retaking_the_base_replaces_the_old_one(resettable):
     assert r.status_code == 200, r.get_json()
     mgr.delete_snapshot.assert_called_once_with('pve1', 310, 'qemu', 'vlab-base')
     assert mgr.create_snapshot.call_count == 2
+
+
+def test_retaking_the_base_waits_for_the_old_one_to_be_deleted(resettable):
+    # PVE deletes a snapshot in a task: the new 'vlab-base' is taken only once that task ended
+    _, admin, mgr, pool = resettable
+    desk = _cloned_and_finished(admin, mgr, pool, n=1)[0]
+    order = []
+    mgr.delete_snapshot.return_value = {'success': True, 'task': 'UPID:pve1:del'}
+    mgr.get_task_status.side_effect = lambda node, upid: order.append('status') or {'status': 'stopped', 'exitstatus': 'OK'}
+    mgr.create_snapshot.side_effect = lambda *a, **k: order.append('create') or {'success': True}
+    assert admin.post(f"/api/vlab/admin/desktops/{desk['id']}/base").status_code == 200
+    assert order == ['status', 'create']
+    mgr.get_task_status.assert_called_with('pve1', 'UPID:pve1:del')
+
+
+def test_a_failed_retake_leaves_no_base_to_reset_to(resettable):
+    # the old base was deleted and the new one refused: a reset must not roll back to nothing
+    _, admin, mgr, pool = resettable
+    desk = _cloned_and_finished(admin, mgr, pool, n=1)[0]
+    mgr.create_snapshot.return_value = {'success': False, 'error': 'VM is locked (another operation in progress)'}
+    assert admin.post(f"/api/vlab/admin/desktops/{desk['id']}/base").status_code == 502
+    assert not store.get_desktop(desk['id'])['base_snap']
+    assert admin.post(f"/api/vlab/admin/desktops/{desk['id']}/reset").status_code == 409
+    assert not mgr.rollback_snapshot.called
 
 
 def test_reset_rolls_back_to_the_base(resettable):
@@ -1878,6 +1972,7 @@ def test_full_clones_beyond_the_first_ones_wait_their_turn(cloning, monkeypatch)
     assert mgr.clone_vm.call_count == v.FULL_CLONES_AT_ONCE == 2
     assert len(store.list_desktops(pool['id'])) == 5
     (target, args), = started
+    assert {c['id'] for c in body if c.get('queued')} <= v._queued        # prune leaves them alone meanwhile
     # run the queue: each round one copy finishes, so the next one starts
     done = set()
     mgr.get_task_status.side_effect = lambda node, upid: ({'status': 'stopped', 'exitstatus': 'OK'} if upid in done
@@ -1891,6 +1986,7 @@ def test_full_clones_beyond_the_first_ones_wait_their_turn(cloning, monkeypatch)
     assert mgr.clone_vm.call_count == 5 and not args[5] and not args[6]   # all started, none left running or waiting
     # the queue turned them ready itself - nobody opened the pool's list
     assert {d['state'] for d in store.list_desktops(pool['id'])} == {'ready'}
+    assert not v._queued
 
 
 def test_a_failed_queued_clone_takes_the_rest_off(cloning, monkeypatch):

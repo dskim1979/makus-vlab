@@ -206,14 +206,44 @@ def _take_base(desk, node):
     mgr = cluster_managers.get(desk['cluster_id'])
     if not mgr:
         return 'Cluster not connected'
+    old_gone = False
     if desk.get('base_snap'):
-        mgr.delete_snapshot(node, int(desk['vmid']), desk['vm_type'], desk['base_snap'])
+        d = mgr.delete_snapshot(node, int(desk['vmid']), desk['vm_type'], desk['base_snap'])
+        # PVE deletes in a task: the new base under the same name must wait for it, or it is
+        # refused (name in use / VM locked) with the old base already on its way out
+        old_gone = isinstance(d, dict) and bool(d.get('success'))
+        upid = d.get('task') if old_gone else None
+        if isinstance(upid, str) and upid:
+            st = _wait_task(mgr, node, upid, BASE_DELETE_WAIT)
+            if st is None:
+                store.set_base_snap(desk['id'], '')     # on its way out: no reset back to it
+                return 'the old base snapshot is still being deleted - try again shortly'
+            if str(st.get('exitstatus') or '') not in ('OK', 'WARNINGS'):
+                return f"the old base snapshot could not be deleted: {str(st.get('exitstatus') or '')[:200]}"
     r = mgr.create_snapshot(node, int(desk['vmid']), desk['vm_type'], BASE_SNAP,
                             'vLAB base: reset goes back here', False)
     if not isinstance(r, dict) or not r.get('success'):
+        if old_gone:
+            # the old base is gone: a reset must not roll back to a snapshot that is not there
+            store.set_base_snap(desk['id'], '')
         return str((r or {}).get('error') if isinstance(r, dict) else r) or 'snapshot failed'
     store.set_base_snap(desk['id'], BASE_SNAP)
     return None
+
+
+BASE_DELETE_WAIT = 120      # seconds the old base's delete task may take before the new one is taken
+
+
+def _wait_task(mgr, node, upid, timeout):
+    """The task's final status ({status: 'stopped', exitstatus}) once it ends, None on timeout."""
+    end = time.monotonic() + timeout
+    while True:
+        st = mgr.get_task_status(node, upid)
+        if isinstance(st, dict) and st.get('status') == 'stopped':
+            return st
+        if time.monotonic() >= end:
+            return None
+        time.sleep(1)
 
 
 def _apply_clone_spec(d, node):
@@ -312,7 +342,9 @@ def _clone_done(d, vm):
     """A clone finished (the guest is on the cluster, unlocked): ready, sized, its GPU and its base."""
     store.set_state(d['id'], 'ready')
     _apply_clone_spec(d, vm.get('node') or d['node'])
-    _apply_gpu(d, vm.get('node') or d['node'], _gpu_policy(d.get('pool_settings')))
+    # the pool's own settings: a caller's row may carry none (the dashboard summary lists bare
+    # desktop rows), and no policy here would leave the new desktop without the pool's GPU
+    _apply_gpu(d, vm.get('node') or d['node'], _gpu_policy((store.get_pool(d['pool_id']) or {}).get('settings')))
     _auto_base(d, vm)
 
 
@@ -2191,7 +2223,12 @@ def _set_slot(cluster_id, node, vmid, slot, value):
 
 def return_lease(lease, by='system'):
     """Take the card off the desktop and close the loan. Error text or None (closed)."""
-    vm = _vm_states(lease['cluster_id']).get(int(lease['vmid'])) if lease.get('vmid') is not None else None
+    live = _vm_states(lease['cluster_id'])
+    if not live and cluster_managers.get(lease['cluster_id']) is not None:
+        # the cluster did not answer: that is not "the VM is gone" - closing the loan now would
+        # leave the card on the desktop with nothing left to take it off (tried again next minute)
+        return 'cluster not reachable - the card is still on the desktop'
+    vm = live.get(int(lease['vmid'])) if lease.get('vmid') is not None else None
     if vm is not None:
         e = _set_slot(lease['cluster_id'], vm.get('node', ''), lease['vmid'], accel.LEASE_SLOT, None)
         if e:
@@ -2741,6 +2778,12 @@ def add_desktop(pool_id):
     vm = live.get(vmid)
     if live and vm is None:
         return _bad(f'Guest {vmid} not found on the cluster', 404)
+    if vm and vm.get('type') in ('qemu', 'lxc'):
+        # the cluster knows what the guest is: a container taken in as 'qemu' (no type sent)
+        # would have every power, console and snapshot call go to the wrong PVE path
+        if data.get('type') and data['type'] != vm['type']:
+            return _bad(f"Guest {vmid} is a {'container (lxc)' if vm['type'] == 'lxc' else 'VM (qemu)'}, not {data['type']}")
+        vm_type = vm['type']
     if vm and vm.get('template'):
         return _bad(f'Guest {vmid} is a template - create desktops from it instead')
     node = str(data.get('node') or (vm or {}).get('node') or '').strip()
@@ -2825,7 +2868,28 @@ def _finish_queued(cluster_id, desktop_id):
             logging.warning(f"[VLAB] finishing clone {d.get('vmid')}: {str(e)[:200]}")
 
 
+def _drop_clone_spec(pool_id, vmids, spec=None):
+    """The VMIDs that got no desktop keep no size pending: a later clone into the same id
+    must not take it. With spec, only entries that are still that size (another run's stay)."""
+    pool = store.get_pool(pool_id)
+    pending = ((pool or {}).get('settings') or {}).get('clone_spec') or {}
+    gone = {k for k in {str(v) for v in vmids} & set(pending) if spec is None or pending[k] == spec}
+    if gone:
+        store.set_pool_settings(pool_id, dict(pool['settings'], clone_spec={k: v for k, v in pending.items() if k not in gone}))
+
+
+_queued = set()     # desktop ids a _clone_queue still holds: no guest yet, and none missing
+
+
 def _clone_queue(cluster_id, pool_id, home, template_vmid, vm_type, running, waiting, kw):
+    try:
+        _clone_queue_run(cluster_id, pool_id, home, template_vmid, vm_type, running, waiting, kw)
+    finally:
+        _queued.difference_update(running.values())
+        _queued.difference_update(w[0] for w in waiting)
+
+
+def _clone_queue_run(cluster_id, pool_id, home, template_vmid, vm_type, running, waiting, kw):
     """The full clones behind the first ones: one starts each time a running copy finishes, so no
     more than FULL_CLONES_AT_ONCE copy at once. running: {upid: desktop id}; waiting: [(desktop id,
     vmid, name, node)], already listed as 'provisioning'. A failed copy marks its desktop 'error' and
@@ -2839,6 +2903,7 @@ def _clone_queue(cluster_id, pool_id, home, template_vmid, vm_type, running, wai
             if not isinstance(st, dict) or st.get('status') != 'stopped':
                 continue
             running.pop(upid)
+            _queued.discard(did)
             if (st.get('exitstatus') or '') != 'OK':
                 failed = (did, st.get('exitstatus') or 'clone failed')
             else:
@@ -2855,6 +2920,8 @@ def _clone_queue(cluster_id, pool_id, home, template_vmid, vm_type, running, wai
             store.set_state(failed[0], 'error')
             for did, vmid, _name, _node in waiting:
                 store.remove_desktop(did)
+                _queued.discard(did)
+            _drop_clone_spec(pool_id, [w[1] for w in waiting])
             log_audit('system', 'vlab.desktop.clone', f"pool {pool_id}: a queued clone failed ({failed[1][:120]}); "
                       f"{len(waiting)} not started were taken off the pool", '')
             waiting = []
@@ -2863,6 +2930,7 @@ def _clone_queue(cluster_id, pool_id, home, template_vmid, vm_type, running, wai
     if waiting:
         for did, *_ in waiting:
             store.remove_desktop(did)
+        _drop_clone_spec(pool_id, [w[1] for w in waiting])
         log_audit('system', 'vlab.desktop.clone', f"pool {pool_id}: gave up after {CLONE_WAIT // 3600} h; "
                   f"{len(waiting)} not started were taken off the pool", '')
 _NAME_OK = re.compile(r'^[A-Za-z0-9][A-Za-z0-9-]{0,40}$')
@@ -2961,6 +3029,13 @@ def clone_desktops(pool_id):
     mem_each = (memory_mb * 1024 ** 2) if memory_mb else _num(tpl.get('maxmem'))
     nodes = _clone_nodes(pool['cluster_id'], mgr, tpl, full, target_storage, count, mem_each, live)
     kw = {'description': f"vLAB pool '{pool['name']}'", **({'target_storage': target_storage} if target_storage else {})}
+    spec = {k: v for k, v in (('cores', cores), ('memory', memory_mb), ('disk_gb', disk_gb)) if v}
+    if spec:
+        # written before the first copy starts: a linked clone is done in seconds, and the first
+        # list that sees it unlocked (_desktop_view) applies what is pending then - later is too late
+        fresh = store.get_pool(pool['id']) or pool
+        pending = dict((fresh.get('settings') or {}).get('clone_spec') or {}, **{str(v): spec for v in vmids})
+        store.set_pool_settings(pool['id'], dict(fresh.get('settings') or {}, clone_spec=pending))
     created, failure, running, waiting = [], None, {}, []
     for i, (vmid, name, node) in enumerate(zip(vmids, names, nodes)):
         if full and i >= FULL_CLONES_AT_ONCE:
@@ -2985,15 +3060,13 @@ def clone_desktops(pool_id):
         waiting = []
     if waiting:
         from pegaprox.core import ha
+        _queued.update(running.values())
+        _queued.update(w[0] for w in waiting)
         threading.Thread(target=ha.as_job(_clone_queue, f"desktop clones for pool {pool['id']}"),
                          args=(pool['cluster_id'], pool['id'], home, template_vmid, vm_type, running, waiting, kw),
                          daemon=True, name=f"vlab-clone-{pool['id']}").start()
-    if created and (cores or memory_mb or disk_gb):
-        fresh = store.get_pool(pool['id']) or pool
-        pending = dict((fresh.get('settings') or {}).get('clone_spec') or {})
-        for c in created:
-            pending[str(c['vmid'])] = {k: v for k, v in (('cores', cores), ('memory', memory_mb), ('disk_gb', disk_gb)) if v}
-        store.set_pool_settings(pool['id'], dict(fresh.get('settings') or {}, clone_spec=pending))
+    if spec:
+        _drop_clone_spec(pool['id'], set(vmids) - {c['vmid'] for c in created}, spec)
     if created:
         from pegaprox.api.vlab_netseg import desktop_added as netseg_added
         netseg_added(store.get_pool(pool['id']) or pool)   # 네트워크 분리: unlocked clones move now, the rest within a minute
@@ -3032,10 +3105,27 @@ def remove_desktop(desktop_id):
     return jsonify({'success': True})
 
 
+PROVISION_GRACE = 15 * 60       # seconds a new desktop's guest may take to show up on the cluster
+
+
+def _clone_failed(d):
+    """A 'provisioning' desktop whose guest is not on the cluster: its copy failed (PVE puts a
+    clone's config, locked, there as the task starts, and takes it away when the task fails) -
+    unless it is still waiting in a clone queue, or so new the cluster's list may not show it yet."""
+    if d['id'] in _queued:
+        return False
+    try:
+        age = time.time() - _ts(d['created_at']).timestamp()
+    except (TypeError, ValueError):
+        return False
+    return age > PROVISION_GRACE
+
+
 @bp.route('/api/vlab/admin/pools/<pool_id>/desktops/prune', methods=['POST'])
 @require_auth(perms=['vlab.pool.manage'])
 def prune_desktops(pool_id):
-    """Drop the pool's desktops whose guest is gone from the cluster (deleted in Proxmox)."""
+    """Drop the pool's desktops whose guest is gone from the cluster (deleted in Proxmox), and
+    new ones whose copy failed (_clone_failed) - they would say 'provisioning' for good."""
     pool, err = _pool_or_error(pool_id)
     if err:
         return err
@@ -3044,7 +3134,7 @@ def prune_desktops(pool_id):
         return _bad('Cluster not reachable - cannot tell which guests are gone', 503)
     removed = []
     for d in store.list_desktops(pool_id):
-        if d.get('state') == 'provisioning' or int(d['vmid']) in live:
+        if int(d['vmid']) in live or (d.get('state') == 'provisioning' and not _clone_failed(d)):
             continue
         if d['assigned_user']:
             _acl_set(d['cluster_id'], d['vmid'], d['assigned_user'], False)   # the guest is gone: best effort
@@ -3064,7 +3154,9 @@ def assign_desktop(desktop_id):
     data = request.get_json(silent=True) or {}
     username = data.get('username')
     username = str(username).strip() if username else None
-    if username and not get_db().get_user(username):
+    # only an account the caller may see (their own tenant's): an admin of one tenant must not
+    # hand a desktop - and its VM ACL grant - to another tenant's user
+    if username and (not get_db().get_user(username) or username not in _visible_users()):
         return _bad('User not found', 404)
     previous = desk['assigned_user']
     if previous == username:
