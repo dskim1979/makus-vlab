@@ -1385,3 +1385,101 @@ def test_the_desktops_rdp_certificate_is_read_once_and_kept(monkeypatch):
     monkeypatch.setattr(vn, '_agent_run', lambda *a, **k: (1, 'nope', '', 'boom'))
     vn._rdp_cert.pop('desk_cert1')
     assert vn.rdp_cert_hashes(desk, None, 'pve1') is None          # unread: the warning asks, as before
+
+
+# --- shared pools: the VM access their connect added goes again --------------------------------
+
+def _vm_users(vmid):
+    from pegaprox.utils.rbac import invalidate_vm_acls_cache, load_vm_acls
+    invalidate_vm_acls_cache()
+    return sorted(((load_vm_acls().get(CID) or {}).get(str(vmid)) or {}).get('users') or [])
+
+
+def test_shared_pool_access_is_taken_back_when_the_pool_no_longer_reaches_the_user(env, monkeypatch):
+    """route_shared puts the user on the desktop's VM ACL. Taking the grant off, the desktop out of the
+    pool or the account away takes that entry back - an entry an administrator made stays."""
+    import pegaprox.api.vlab as core
+    import pegaprox.api.vlab_next as nxt
+    _, _, admin, alice, bob, _ = env
+    pool = _granted_pool(admin, '공유 빌드', 'shared', [{'subject_type': 'user', 'subject_id': 'alice'},
+                                                    {'subject_type': 'user', 'subject_id': 'bob'}])
+    d = store.add_desktop(store.get_pool(pool['id']), 'pve1', 300, 'shared-01')
+    assert core._acl_set(CID, 300, 'bob', True)                     # bob: the administrator's own entry
+    assert alice.post(f"/api/vlab/me/pools/{pool['id']}/route").status_code == 200
+    assert bob.post(f"/api/vlab/me/pools/{pool['id']}/route").status_code == 200
+    assert _vm_users(300) == ['alice', 'bob']
+    assert [(r['vmid'], r['username']) for r in store.shared_acls()] == [(300, 'alice')]
+    assert nxt.shared_acl_tick() == 0                               # both still granted: nothing changes
+    # the grants taken off: alice's entry goes at once, bob's (not the pool's) stays
+    r = admin.put(f"/api/vlab/admin/pools/{pool['id']}/grants", json={'grants': []})
+    assert r.status_code == 200
+    assert _vm_users(300) == ['bob'] and store.shared_acls() == []
+    # by group: the group membership ends -> the next minute takes it back
+    groups = {'alice': {'cn=build,ou=groups'}}
+    monkeypatch.setattr(nxt, '_user_groups', lambda u: groups.get(u, set()))
+    admin.put(f"/api/vlab/admin/pools/{pool['id']}/grants", json={'grants': [{'subject_type': 'group', 'subject_id': 'CN=Build,OU=Groups'}]})
+    assert alice.post(f"/api/vlab/me/pools/{pool['id']}/route").status_code == 200
+    assert 'alice' in _vm_users(300)
+    groups['alice'] = set()
+    assert nxt.shared_acl_tick() == 1 and _vm_users(300) == ['bob']
+    # the desktop taken out of the pool: the entry goes with it
+    groups['alice'] = {'cn=build,ou=groups'}
+    assert alice.post(f"/api/vlab/me/pools/{pool['id']}/route").status_code == 200
+    store.remove_desktop(d['id'])
+    assert nxt.shared_acl_tick() == 1 and _vm_users(300) == ['bob']
+
+
+def test_shared_pool_access_held_by_an_assignment_is_only_forgotten(env):
+    import pegaprox.api.vlab_next as nxt
+    _, _, admin, alice, _, _ = env
+    pool = _granted_pool(admin, '공유', 'shared', [{'subject_type': 'user', 'subject_id': 'alice'}])
+    d = store.add_desktop(store.get_pool(pool['id']), 'pve1', 300, 'shared-01')
+    assert alice.post(f"/api/vlab/me/pools/{pool['id']}/route").status_code == 200
+    store.set_assignment(d['id'], 'alice')
+    admin.put(f"/api/vlab/admin/pools/{pool['id']}/grants", json={'grants': []})
+    assert _vm_users(300) == ['alice'] and store.shared_acls() == []
+
+
+# --- .rdp / .vv sessions end -----------------------------------------------------------------
+
+def test_a_file_session_closes_once_nobody_is_on_the_desktop(env, monkeypatch):
+    """The client opens an .rdp and tells nobody when it ends: the minute closes it once the desktop
+    says nobody is signed in (after the grace), or the desktop is off or gone."""
+    from datetime import datetime, timedelta, timezone
+    import pegaprox.api.vlab as core
+    pool = store.create_pool('윈도우', 'dedicated', CID)
+    p = store.get_pool(pool['id'])
+    on = store.add_desktop(p, 'pve1', 300, 'win-01')               # running
+    off = store.add_desktop(p, 'pve2', 301, 'win-02')              # stopped
+    who = {'users': [{'user': 'alice'}]}
+    monkeypatch.setattr(core, '_signed_in', lambda desk, vm: who['users'])
+    s_rdp = store.start_session('alice', on, 'rdp', '10.0.0.7')
+    s_vnc = store.start_session('alice', on, 'vnc', '10.0.0.7')    # the browser console ends itself
+    s_off = store.start_session('bob', off, 'spice', '10.0.0.8')
+    now = datetime.now(timezone.utc)
+    assert core.file_session_tick(now) == 0                         # within the grace
+    later = now + timedelta(seconds=core.FILE_SESSION_GRACE + 60)
+    assert core.file_session_tick(later) == 1                       # the stopped desktop's
+    assert store.get_session(s_off)['ended_at'] and not store.get_session(s_rdp)['ended_at']
+    who['users'] = None                                             # cannot tell: kept for now
+    assert core.file_session_tick(later) == 0
+    who['users'] = []
+    assert core.file_session_tick(later) == 1
+    assert store.get_session(s_rdp)['result'] == 'ended'
+    assert not store.get_session(s_vnc)['ended_at']
+
+
+def test_a_new_rdp_file_ends_the_users_last_one_on_the_desktop(env, monkeypatch):
+    import pegaprox.api.vlab as core
+    import pegaprox.utils.rbac as rbac
+    _, mgr, _, alice, _, _ = env
+    monkeypatch.setattr(core, '_acl_set', lambda *a: True)
+    monkeypatch.setattr(rbac, 'user_can_access_vm', lambda *a, **k: True)
+    pool = store.create_pool('윈도우 실습', 'dedicated', CID)
+    store.set_pool_settings(pool['id'], {'protocols': ['vnc', 'rdp']})
+    d = store.add_desktop(store.get_pool(pool['id']), 'pve1', 300, 'win-01')
+    store.set_assignment(d['id'], 'alice')
+    mgr._fetch_qemu_ips.return_value = ['10.0.0.9']
+    first = alice.post(f"/api/vlab/desktops/{d['id']}/connect", json={'protocol': 'rdp'}).get_json()['session_id']
+    second = alice.post(f"/api/vlab/desktops/{d['id']}/connect", json={'protocol': 'rdp'}).get_json()['session_id']
+    assert store.get_session(first)['ended_at'] and not store.get_session(second)['ended_at']

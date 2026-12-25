@@ -659,6 +659,12 @@ def connect_desktop(desktop_id):
         storage = storage_on_connect(desk, pool, mgr, node, username)
         if storage:
             answer['storage'] = storage
+    if protocol in FILE_PROTOCOLS:
+        # a new .rdp / .vv of the same user for the same desktop: the one before it is over (no
+        # client tells the engine when a file's connection ends - file_session_tick)
+        for o in store.open_sessions():
+            if o['username'] == username and o['desktop_id'] == desk['id'] and o['protocol'] == protocol:
+                store.close_session(o['id'], 'ended')
     answer['session_id'] = store.start_session(username, desk, protocol, get_client_ip())
     log_audit(username, 'vm.console', f"vLAB: {protocol} to desktop '{desk['name']}' ({vm_type}/{vmid})",
               get_client_ip())
@@ -2229,6 +2235,55 @@ def _ts_utc(iso):
     from datetime import datetime, timezone
     t = datetime.fromisoformat(iso)
     return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+FILE_PROTOCOLS = ('rdp', 'spice')   # the connect hands out a file; the client opens it and tells nobody when it ends
+FILE_SESSION_GRACE = 10 * 60        # seconds a file's session stays open before the desktop is asked (connect, sign in)
+FILE_SESSION_UNKNOWN_HOURS = 24     # nobody can tell (no guest agent): closed after this long
+
+
+def file_session_tick(now=None):
+    """Once a minute: a session opened with an .rdp / .vv file is closed when its desktop is gone or
+    off, or the desktop says nobody is signed in on it (guest agent get-users) - FILE_SESSION_GRACE
+    after it started. When the desktop cannot tell, after FILE_SESSION_UNKNOWN_HOURS. Without this
+    such a session stayed open for good (busy for idle shutdown, rollouts, the reports).
+    Returns the number closed."""
+    from datetime import datetime, timedelta, timezone
+    now = now or datetime.now(timezone.utc)
+    states, closed = {}, 0
+    for s in store.open_sessions():
+        if s['protocol'] not in FILE_PROTOCOLS:
+            continue
+        try:
+            age = now - _ts_utc(s['started_at'])
+        except (TypeError, ValueError):
+            continue
+        if age < timedelta(seconds=FILE_SESSION_GRACE):
+            continue
+        desk = store.get_desktop(s['desktop_id']) if s['desktop_id'] else None
+        why = None
+        if not desk:
+            why = 'desktop removed'
+        else:
+            if desk['cluster_id'] not in states:
+                states[desk['cluster_id']] = _vm_states(desk['cluster_id'])
+            live = states[desk['cluster_id']]
+            vm = live.get(int(desk['vmid']))
+            if live and vm is None:
+                why = 'VM gone'
+            elif vm and vm.get('status') != 'running':
+                why = 'desktop off'
+            else:
+                users = _signed_in(desk, vm) if vm else None
+                if users == []:
+                    why = 'nobody signed in'
+                elif users is None and age >= timedelta(hours=FILE_SESSION_UNKNOWN_HOURS):
+                    why = f'over {FILE_SESSION_UNKNOWN_HOURS} h, the desktop cannot tell'
+        if why:
+            store.close_session(s['id'], 'ended', at=now.isoformat(timespec='seconds'))
+            closed += 1
+            log_audit('system', 'vlab.session.ended', f"{s['protocol']} session {s['id']} of {s['username']}: {why}")
+    return closed
 
 
 def policy_tick(now=None):

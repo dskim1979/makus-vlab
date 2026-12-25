@@ -116,6 +116,15 @@ _SCHEMA = (
         last_finished TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL
     )''',
+    # the core VM ACL entries a shared pool's connect added (route_shared, a booking's hand-out):
+    # only these are taken back when the pool no longer reaches the user (vlab_next.shared_acl_tick)
+    '''CREATE TABLE IF NOT EXISTS vlab_shared_acl (
+        cluster_id TEXT NOT NULL,
+        vmid INTEGER NOT NULL,
+        username TEXT NOT NULL,
+        granted_at TEXT NOT NULL,
+        PRIMARY KEY (cluster_id, vmid, username)
+    )''',
 )
 
 _lock = threading.Lock()
@@ -350,6 +359,27 @@ def desktops_of_user(username):
                          WHERE d.assigned_user = ? AND p.enabled = 1
                          ORDER BY d.name''', (username,))
     return [dict(r) for r in rows]
+
+
+# --- VM ACL entries a shared pool added ---------------------------------------
+
+def note_shared_acl(cluster_id, vmid, username):
+    db().execute('INSERT OR IGNORE INTO vlab_shared_acl (cluster_id, vmid, username, granted_at) VALUES (?, ?, ?, ?)',
+                 (cluster_id, int(vmid), username, now()))
+
+
+def shared_acls():
+    return [dict(r) for r in db().query('SELECT * FROM vlab_shared_acl ORDER BY cluster_id, vmid, username')]
+
+
+def is_shared_acl(cluster_id, vmid, username):
+    return db().query_one('SELECT 1 FROM vlab_shared_acl WHERE cluster_id = ? AND vmid = ? AND username = ?',
+                          (cluster_id, int(vmid), username)) is not None
+
+
+def forget_shared_acl(cluster_id, vmid, username):
+    db().execute('DELETE FROM vlab_shared_acl WHERE cluster_id = ? AND vmid = ? AND username = ?',
+                 (cluster_id, int(vmid), username))
 
 
 # --- loans -------------------------------------------------------------------
