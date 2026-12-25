@@ -319,6 +319,8 @@ SYNC_TABLES = (
     # MOAVI Desk (pegaprox/vlab/store.py): pools, desktops, grants and card loans are configuration;
     # sessions too, so the usage reports and session time limits carry over a failover
     'vlab_pools', 'vlab_desktops', 'vlab_pool_grants', 'vlab_leases', 'vlab_sessions',
+    # the VM ACL entries a shared pool's connect added, taken back when the pool no longer reaches the user
+    'vlab_shared_acl',
     # MOAVI Desk LABs: rooms, their terminals and weekly schedules (pegaprox/vlab/labs.py)
     'vlab_labs', 'vlab_terminals', 'vlab_lab_schedules',
     # and their bookings with the booking rules (pegaprox/vlab/reservations.py)

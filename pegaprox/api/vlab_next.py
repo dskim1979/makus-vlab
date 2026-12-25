@@ -2031,6 +2031,53 @@ def shared_member(desk, username):
     return granted(pool['id'], username) or reserved_desktop(desk, username)
 
 
+def grant_shared(d, username):
+    """Put the user on a shared pool desktop's core VM ACL (core._acl_set) and note it when this added
+    the entry - an entry an administrator made stays theirs and is never taken back. False when the
+    ACL store could not be read."""
+    from pegaprox.utils.rbac import load_vm_acls, store_unavailable
+    acls = load_vm_acls()
+    if store_unavailable(acls):
+        return False
+    had = username in (((acls.get(d['cluster_id']) or {}).get(str(d['vmid'])) or {}).get('users') or [])
+    if not core._acl_set(d['cluster_id'], d['vmid'], username, True):
+        return False
+    if not had:
+        store.note_shared_acl(d['cluster_id'], d['vmid'], username)
+    return True
+
+
+def shared_acl_tick():
+    """Every minute: the VM ACL entries a shared pool added (grant_shared) go again once the pool no
+    longer reaches the user - their grant (or group, department) taken off, the pool or desktop
+    removed, the account deleted. An entry now held by the desktop's assignment is only forgotten.
+    Returns the number taken back."""
+    from pegaprox.core.db import get_db
+    from pegaprox.api.vlab_reserve import reserved_desktop
+    done = 0
+    for row in store.shared_acls():
+        cid, vmid, user = row['cluster_id'], row['vmid'], row['username']
+        desk = store.desktop_for_vm(cid, vmid)
+        if desk and desk.get('assigned_user') == user:
+            store.forget_shared_acl(cid, vmid, user)        # the assignment holds it now
+            continue
+        try:
+            keep = bool(desk and get_db().get_user(user)
+                        and ((store.get_pool(desk['pool_id']) or {}).get('type') == 'shared')
+                        and (granted(desk['pool_id'], user) or reserved_desktop(desk, user)))
+        except Exception as e:
+            logging.warning(f"[VLAB] shared pool access of {user} on {vmid}: {str(e)[:200]}")
+            continue
+        if keep:
+            continue
+        if core._acl_set(cid, vmid, user, False):
+            store.forget_shared_acl(cid, vmid, user)
+            done += 1
+            log_audit('system', 'vlab.desktop.acl', f"qemu/{vmid}: {user} off the VM access list "
+                      "(the shared pool no longer reaches them)")
+    return done
+
+
 def _max_sessions(pool):
     try:
         return max(1, min(500, int(((pool.get('settings') or {}).get('shared') or {}).get('max_sessions') or MAX_SESSIONS_DEFAULT)))
@@ -2082,6 +2129,10 @@ def put_pool_grants(pool_id):
         settings['shared'] = dict(settings.get('shared') or {}, max_sessions=ms)
         store.set_pool_settings(pool_id, settings)
     out = catalog.set_pool_grants(pool_id, clean)
+    try:
+        shared_acl_tick()               # who the pool no longer reaches loses its desktops' access now
+    except Exception as e:
+        logging.warning(f"[VLAB] shared pool access on grant change: {e}")
     try:
         made = provision_granted(pool, [g['subject_id'] for g in clean if g['subject_type'] == 'user'])
         for u, why in made.items():
@@ -2186,7 +2237,7 @@ def route_shared(pool_id):
     if not best:
         return jsonify({'error': 'Every desktop of this pool is full or off', 'code': 'FULL'}), 409
     d = best[1]
-    if not core._acl_set(d['cluster_id'], d['vmid'], username, True):
+    if not grant_shared(d, username):
         return _bad('VM access list unavailable - try again', 503)
     out = {'desktop': {'id': d['id'], 'name': d['name']}, 'sessions': counts.get(d['id'], 0), 'limit': limit}
     st = storage_on_connect(d, pool, None, (live.get(int(d['vmid'])) or {}).get('node') or d['node'], username)
