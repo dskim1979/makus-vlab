@@ -116,3 +116,11 @@ def test_bad_input_and_an_empty_enforce_are_refused(cluster, api):
     assert c.post('/api/microseg/apply', headers=h, json=dict(base, node='pve1;x', mode='monitor', rules=[])).status_code == 400
     viewer = {'Authorization': f"Bearer {create_api_token('root', 'ro', role='viewer')['token']}"}
     assert c.get('/api/microseg/recommend?cluster_id=c1', headers=viewer).status_code == 403
+
+
+def test_an_unset_inbound_policy_reads_as_drop(cluster):
+    """Proxmox drops inbound traffic of an enabled guest firewall whose policy_in is not set."""
+    c, h, pve = cluster
+    pve.options = {'enable': 1}
+    web = next(g for g in c.get('/api/microseg/recommend?cluster_id=c1&hours=24', headers=h).get_json()['guests'] if g['vmid'] == 100)
+    assert web['firewall']['enabled'] is True and web['firewall']['policy_in'] == 'DROP'
