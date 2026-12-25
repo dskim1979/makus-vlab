@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "PegaProx API",
-    "version": "1.5.3",
+    "version": "1.5.4",
     "description": "Multi-cluster management API for Proxmox VE, ESXi and XCP-ng.\n\nGenerated from the live route table. Path, method, parameter, tag and permission information is derived from the application itself. Request and response body schemas are being filled in per resource group and are described as generic objects until then.",
     "license": {
       "name": "AGPL-3.0-only",
@@ -66162,6 +66162,100 @@
         "x-pegaprox-permissions": [
           "vlab.pool.manage"
         ]
+      }
+    },
+    "/api/vlab/admin/ntp": {
+      "get": {
+        "operationId": "vlab_ntp.get_ntp_get",
+        "tags": [
+          "vlab_ntp"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Insufficient permissions"
+          }
+        },
+        "x-pegaprox-auth": "decorator",
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionId": []
+          }
+        ],
+        "x-pegaprox-permissions": [
+          "admin.settings"
+        ]
+      },
+      "put": {
+        "operationId": "vlab_ntp.put_ntp_put",
+        "tags": [
+          "vlab_ntp"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Insufficient permissions"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "x-pegaprox-auth": "decorator",
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionId": []
+          }
+        ],
+        "x-pegaprox-permissions": [
+          "admin.settings"
+        ]
+      }
+    },
+    "/api/vlab/ntp/servers": {
+      "get": {
+        "operationId": "vlab_ntp.dc_servers_get",
+        "tags": [
+          "vlab_ntp"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Bad request"
+          }
+        },
+        "summary": "For the bundled DC on the compose network (deploy/directory/entrypoint.sh). Not through the console's proxy: a request that came through it (X-Forwarded-For / X-Real-IP) gets a 404.",
+        "x-pegaprox-auth": "public"
       }
     },
     "/api/vlab/admin/clusters/{cluster_id}/netseg": {

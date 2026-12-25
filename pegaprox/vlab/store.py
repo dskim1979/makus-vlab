@@ -270,6 +270,7 @@ def add_desktop(pool, node, vmid, name, vm_type='qemu', state='ready'):
     # a pool with auto_domain_join: the new desktop joins the bundled directory once it runs
     from pegaprox.vlab import directory
     directory.queue_new(out)
+    _ntp_kick()
     return out
 
 
@@ -315,6 +316,7 @@ def remove_desktop(desktop_id):
     _forget_join(desktop_id)
     _release_netiso(desktop_id)
     _release_netseg(desktop_id)
+    _forget_ntp(desktop_id)
 
 
 def _forget_join(desktop_id):
@@ -324,6 +326,24 @@ def _forget_join(desktop_id):
         forget_desktop(desktop_id)
     except Exception as e:
         logging.warning(f'[VLAB] domain join row of {desktop_id} not removed: {str(e)[:200]}')
+
+
+def _forget_ntp(desktop_id):
+    """시간 동기화: what the desktop was given goes with it (pegaprox/vlab/ntp.py)."""
+    try:
+        from pegaprox.vlab import ntp
+        ntp.forget(desktop_id)
+    except Exception as e:
+        logging.warning(f'[VLAB] time sync row of {desktop_id} not removed: {str(e)[:200]}')
+
+
+def _ntp_kick():
+    """시간 동기화: a new desktop gets the NTP setting at the next minute's round, once it runs."""
+    try:
+        from pegaprox.api.vlab_ntp import kick
+        kick()
+    except Exception:
+        pass
 
 
 def _release_netiso(desktop_id):

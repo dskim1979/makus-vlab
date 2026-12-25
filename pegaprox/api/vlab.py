@@ -3398,6 +3398,11 @@ def _reset_one(desk):
     # remembered as done, the .rdp went without CredSSP to a desktop that asks for NLA again
     from pegaprox.vlab import rdp_done
     rdp_done.forget_desktop(desk['id'])
+    # nor, maybe, the NTP setting (시간 동기화): given again once it runs
+    from pegaprox.vlab import ntp
+    from pegaprox.api.vlab_ntp import kick as ntp_kick
+    ntp.forget(desk['id'])
+    ntp_kick()
     policy = _gpu_policy((store.get_pool(desk['pool_id']) or {}).get('settings'))
     if policy:
         e = _apply_gpu(desk, node, policy)

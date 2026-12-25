@@ -345,6 +345,8 @@ EXITS = {
     # _ssh_connect) and the TCP reachability probe of a segment from this server
     ('pegaprox/api/vlab_netseg.py', '_ssh_run', 'ssh-exec'): (1, 'client'),
     ('pegaprox/api/vlab_netseg.py', 'probe', 'socket'): (1, 'read'),
+    # MOAVI Desk: 시간 동기화 - one SNTP request to the site's NTP servers (an admin's look, no cluster)
+    ('pegaprox/vlab/ntp.py', 'sntp_offset', 'socket'): (1, 'external'),
     # MOAVI Desk: the stdio bridge of the MCP server (a separate process on an admin's PC, calls this server's /mcp)
     ('pegaprox/vlab/mcp_stdio.py', 'main', 'http-urllib'): (1, 'external'),
     # MOAVI Desk: is the RD gateway container up (TCP connect inside the compose network)
@@ -545,8 +547,9 @@ def test_the_inventory_counts_what_the_report_says():
     # (+2 since: 네트워크 분리' node check, an exec on a client from a guarded factory; its segment
     #  reachability probe, a socket read)
     # (+1 since: the release check's GitHub API read, an external http)
-    assert sum(n for n, _v in EXITS.values()) == 272 and len(EXITS) == 167
-    assert len({(f, q) for f, q, _k in EXITS}) == 152
+    # (+1 since: 시간 동기화' SNTP request to the site's NTP servers, an external socket)
+    assert sum(n for n, _v in EXITS.values()) == 273 and len(EXITS) == 168
+    assert len({(f, q) for f, q, _k in EXITS}) == 153
     assert by['guard'] == 46 and by['client'] == 88
 
 
@@ -1024,6 +1027,8 @@ CONFIRM_SITES = [
     ('pegaprox/api/vlab_work.py', 'reclaim_tick', ['return_lease']),
     # the automatic domain join of a desktop (guest agent: Add-Computer / realm join)
     ('pegaprox/api/vlab_directory.py', 'autojoin_round', ['join_desktop']),
+    # 시간 동기화: the NTP setting onto a desktop (guest agent: w32tm / chrony / timesyncd)
+    ('pegaprox/api/vlab_ntp.py', 'ntp_tick', ['apply_desktop']),
     # the desktop sign-in module (guest agent), and LSA protection off with a restart
     ('pegaprox/api/vlab_logon.py', 'install_round', ['install_and_record']),
     # maintenance jobs: a script started, looked at, stopped at the window's end; a restart after it

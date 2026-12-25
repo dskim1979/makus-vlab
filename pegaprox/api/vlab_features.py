@@ -72,7 +72,17 @@ def install_settings():
                      'ssh': _port('VLAB_WARPGATE_SSH_PORT', 2222), 'vnc': _port('VLAB_WARPGATE_VNC_PORT', 5900)},
         'directory': {'on': d['enabled'], 'realm': d['realm'], 'domain': d['domain'], 'fqdn': d['fqdn'], 'ip': d['ip']},
         'crl_url': (os.environ.get('VLAB_LOGON_CRL_URL') or '').strip() or logon_ca.default_crl_url(),
+        'ntp_servers': _ntp_servers(),
     }
+
+
+def _ntp_servers():
+    """시간 동기화's servers (install.sh's VLAB_NTP_SERVERS until the console saves its own)."""
+    try:
+        from pegaprox.vlab import ntp
+        return ntp.servers()
+    except Exception:
+        return []
 
 
 @bp.route('/api/vlab/admin/install', methods=['GET'])

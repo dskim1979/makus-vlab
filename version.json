@@ -1,8 +1,9 @@
 {
-  "version": "1.5.3",
+  "version": "1.5.4",
   "build": "2026.12.25",
   "release_date": "2026-12-25",
   "changelog": [
+    "MOAVI Desk 1.5.4 — 시간 동기화: 플랫폼 설정 > 시간 동기화에서 NTP 서버(최대 4개)를 정하면 내장 DC가 그 서버로 MOAVI 서버 시계를 맞추고(SYS_TIME, 로그인 · 엔진 · 데스크톱이 한 시계) 도메인 가입 데스크톱에 알려 줌. 미가입 Windows · Linux 데스크톱은 게스트 에이전트로 시간 서버 지정(새 데스크톱 · 설정 변경 때, 실패는 1시간 뒤 다시). NTP 서버 응답 · 서버 · DC · Proxmox 노드 시계 차이(2초 넘으면 경고)와 데스크톱 적용 현황 표시. install.sh에서 NTP 서버를 물어 호스트 시간 서비스에도 넣음. 내장 DC 컨테이너에 init 추가(다시 시작한 chronyd가 좀비로 남지 않게).",
     "MOAVI Desk 1.5.3 — 버그 수정: 엔진 이미지에 시간대 데이터(tzdata) 포함, API 시각에 시간대(+09:00) 표시, 유지 관리 화면에 서버 시간대. 마이크로 세그먼테이션 · 네트워크 구성도의 빈 정책을 Proxmox와 같게 차단(DROP)으로 표시. 네트워크 격리에 LXC 데스크톱 주소 포함, 지운 풀의 방화벽 그룹 · ipset 정리(제품이 만든 것만). 풀 백업 작업이 풀의 데스크톱을 따라감. 백업 복원 뒤 GPU · PCI 장치를 복원 전대로 되돌린 다음 시작. 공유 풀에서 빠진 사용자의 접근 회수. 자동 로그인이 다른 사용자의 대기 로그인을 덮어쓰지 않음. .rdp · .vv 파일 세션을 아무도 없으면 닫음. 설치 스크립트는 소스가 있을 때만 이미지 빌드.",
     "MOAVI Desk 1.5.2 — 버그 수정 · 보안: Warpgate 접근 역할을 데스크톱마다 따로(지금까지는 모든 사용자 · 장치가 역할 하나를 공유해 Warpgate에 로그인한 사람이 다른 사람 데스크톱도 열 수 있었음, 옛 공용 역할은 자동 삭제). 계정을 끄거나 지우면 Warpgate 접근도 회수. 데스크톱 배정은 관리자 자신의 테넌트 사용자에게만. 자동 로그인 인증서를 다른 사람 것이 남지 않게 정리. 기준 스냅샷 다시 찍기 · 실패한 복제 정리 · 대여 반납 오류 처리 · NIC 브리지 변경 때 나머지 NIC 설정 유지 · 유지 관리 일회성 작업 다음 실행 · 게스트 에이전트가 답하지 않는 VM 재시작 보류 · 알림 채널 주소와 제품 키 가리기 · 설치 스크립트(.env 권한 600, 자체 서명 인증서는 이름이 바뀌거나 30일 미만이면 다시 만듦, IPv6 없는 호스트, 클라이언트 MSI 1GB 업로드) 등 50여 건.",
     "MOAVI Desk 1.5.1 — 백업을 VM 고유 번호(SMBIOS uuid)로 구분: 같은 VMID를 쓰던 예전 VM의 백업은 표시만 하고 복원은 거부(OTHER_VM, 설정을 읽지 못하면 BACKUP_UNREADABLE). VM이나 템플릿을 지우거나 템플릿으로 바꾸면 Proxmox HA 항목도 정리, 없는 VM의 HA 항목을 콘솔에서 제거. Proxmox 템플릿 삭제 API. 스냅샷이 있는 VM의 템플릿 변환은 HAS_SNAPSHOTS로 안내. 설치 정보 API(접속 주소 · 포트 · 내장 도메인).",
@@ -130,6 +131,7 @@
     "pegaprox/api/vlab_accel_book.py",
     "pegaprox/api/vlab_forecast.py",
     "pegaprox/api/vlab_netiso.py",
+    "pegaprox/api/vlab_ntp.py",
     "pegaprox/api/vlab_netseg.py",
     "pegaprox/api/vlab_logon.py",
     "pegaprox/api/vlab_maint.py",
@@ -238,6 +240,7 @@
     "pegaprox/vlab/jtag_gw.py",
     "pegaprox/vlab/forecast.py",
     "pegaprox/vlab/netiso.py",
+    "pegaprox/vlab/ntp.py",
     "pegaprox/vlab/netseg.py",
     "pegaprox/vlab/rdp_done.py",
     "pegaprox/vlab/accounts.py",

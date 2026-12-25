@@ -19,6 +19,15 @@ def test_install_values_come_from_the_install_env(api, seed, monkeypatch):
     assert b['crl_url'] == 'http://desk.lab.example:8080/pki/moavi-logon.crl'
 
 
+def test_the_ntp_servers_show_what_time_sync_uses(api, seed, monkeypatch):
+    from pegaprox.vlab import ntp
+    admin = api.as_user(seed.user('root', role='admin'))
+    monkeypatch.setenv('VLAB_NTP_SERVERS', 'ntp.lab.example')
+    assert admin.get('/api/vlab/admin/install').get_json()['ntp_servers'] == ['ntp.lab.example']
+    ntp.save(['10.0.0.1'])
+    assert admin.get('/api/vlab/admin/install').get_json()['ntp_servers'] == ['10.0.0.1']
+
+
 def test_defaults_and_bad_values(api, seed, monkeypatch):
     admin = api.as_user(seed.user('root', role='admin'))
     for k in ('VLAB_HOSTNAME', 'VLAB_WARPGATE', 'VLAB_WARPGATE_URL', 'VLAB_DIRECTORY', 'VLAB_DIRECTORY_REALM'):
