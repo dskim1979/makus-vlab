@@ -1534,6 +1534,7 @@ def backups(connectable, monkeypatch):
     vlab_api._backup_uuids.clear()
     cluster_managers[CID].get_vm_config.return_value = {'success': True, 'config': {'raw': {'smbios1': f'uuid={OWN_UUID}'}}}
     cluster_managers[CID]._api_get.side_effect = lambda url, **k: _backup_config(f'smbios1: uuid={OWN_UUID}')
+    cluster_managers[CID].get_task_status.return_value = {'status': 'stopped', 'exitstatus': 'OK'}
     monkeypatch.setattr(core_vms, 'get_vm_backups', fake('list', {'backups': [{'volid': 'pbs:backup/vm/300/2026-10-16T01:00:00Z'}]}))
     monkeypatch.setattr(core_vms, 'create_vm_backup', fake('create'))
     monkeypatch.setattr(core_vms, 'restore_vm_backup', fake('restore'))
@@ -1604,6 +1605,96 @@ def test_pool_backup_jobs_name_the_pools_desktops(backups):
     assert calls[-1][0] == 'job' and calls[-1][1] == (CID,) and calls[-1][2]['vmid'] == '300'
     jobs = admin.get(f'/api/vlab/admin/clusters/{CID}/backup/jobs').get_json()['jobs']
     assert [(j['id'], j['vlab_pool_id']) for j in jobs] == [('b1', 'x'), ('b2', None)]
+
+
+def test_a_restore_puts_the_vms_gpu_back_and_starts_it_after(backups, monkeypatch):
+    from pegaprox.api import vlab as vlab_api
+    from pegaprox.globals import cluster_managers
+    (admin, _, _, _, desk, _), calls = backups
+    mgr = cluster_managers[CID]
+    gpu = 'mapping=rtx,pcie=1'
+    mgr.get_vm_config.return_value = {'success': True, 'config': {'raw': {
+        'smbios1': f'uuid={OWN_UUID}', 'machine': 'q35', 'hostpci15': gpu, 'hostpci14': 'mapping=lent'}}}
+    import time
+    started, after_restore = [], vlab_api._after_restore
+    monkeypatch.setattr(vlab_api, '_after_restore', lambda *a: started.append(a))
+    url = f"/api/vlab/admin/desktops/{desk['id']}/backups/restore"
+    assert admin.post(url, json={'volid': 'pbs:backup/vm/300/x', 'start': True}).status_code == 200
+    assert calls[-1][0] == 'restore' and calls[-1][2]['start'] is False        # never started with the backup's devices
+    for _ in range(50):
+        if started:
+            break
+        time.sleep(0.05)
+    (d, node, upid, before, start), = started
+    assert (node, upid, before, start) == ('pve1', 'UPID:x', {'hostpci15': gpu, 'hostpci14': 'mapping=lent'}, True)
+
+    # the backup had an old card in hostpci0 and no GPU: back as before, then started
+    mgr.get_vm_config.return_value = {'success': True, 'config': {'raw': {
+        'smbios1': f'uuid={OWN_UUID}', 'machine': 'q35', 'hostpci0': '0000:41:00.0', 'hostpci14': 'mapping=lent'}}}
+    mgr.update_vm_config.reset_mock()
+    mgr.update_vm_config.return_value = {'success': True}
+    mgr.vm_action.reset_mock()
+    after_restore(d, node, upid, before, start)
+    mgr.update_vm_config.assert_called_once_with('pve1', 300, 'qemu', {'hostpci15': gpu, 'delete': 'hostpci0'})
+    mgr.vm_action.assert_called_once_with('pve1', 300, 'qemu', 'start')
+
+    # the devices could not be put back: not started
+    mgr.update_vm_config.return_value = {'success': False, 'error': 'locked'}
+    mgr.vm_action.reset_mock()
+    after_restore(d, node, upid, before, start)
+    mgr.vm_action.assert_not_called()
+
+    # a restore that failed is not started either
+    mgr.update_vm_config.return_value = {'success': True}
+    mgr.get_task_status.return_value = {'status': 'stopped', 'exitstatus': 'unable to restore'}
+    after_restore(d, node, upid, before, start)
+    mgr.vm_action.assert_not_called()
+
+
+def test_a_restore_is_refused_when_the_vm_config_cannot_be_read(backups):
+    from pegaprox.globals import cluster_managers
+    (admin, _, _, _, desk, _), calls = backups
+    cluster_managers[CID].get_vm_config.side_effect = [
+        {'success': True, 'config': {'raw': {'smbios1': f'uuid={OWN_UUID}'}}}, {'success': False}]
+    r = admin.post(f"/api/vlab/admin/desktops/{desk['id']}/backups/restore", json={'volid': 'pbs:backup/vm/300/x'})
+    assert r.status_code == 502 and r.get_json()['code'] == 'VM_CONFIG_UNREADABLE'
+    assert 'restore' not in [c[0] for c in calls]
+
+
+def test_pool_backup_jobs_follow_the_pools_desktops(connectable, monkeypatch):
+    from types import SimpleNamespace
+    from pegaprox.api import vlab as vlab_api
+    from pegaprox.globals import cluster_managers
+    admin, _, _, _, desk, stopped = connectable
+    mgr = cluster_managers[CID]
+    mgr.host, mgr.api_port = 'pve', 8006
+    pid = desk['pool_id']
+    jobs = [{'id': 'b1', 'vmid': '300,999', 'comment': f'vlab-pool:{pid} lab', 'enabled': 1},
+            {'id': 'b2', 'vmid': '999', 'comment': 'nightly'},
+            {'id': 'b3', 'all': 1, 'comment': f'vlab-pool:{pid} lab'}]
+    mgr._api_get.side_effect = lambda url, **k: SimpleNamespace(status_code=200, json=lambda: {'data': jobs})
+    puts = []
+    mgr._api_put.side_effect = lambda url, **k: puts.append((url.rsplit('/', 1)[1], k['data'])) or SimpleNamespace(status_code=200)
+    vlab_api.backup_job_tick()
+    assert puts == [('b1', {'vmid': '300'})]                       # 999 left the pool; others untouched
+
+    jobs[0]['vmid'] = '300'
+    puts.clear()
+    vlab_api.backup_job_tick()
+    assert puts == []                                              # nothing to change
+
+    store.remove_desktop(desk['id'])                               # the pool is empty now
+    vlab_api.backup_job_tick()
+    assert puts == [('b1', {'enabled': 0, 'comment': f'vlab-pool:{pid} lab [no desktops]'})]
+
+    jobs[0]['comment'] = f'vlab-pool:{pid} lab [no desktops]'
+    puts.clear()
+    vlab_api.backup_job_tick()
+    assert puts == []
+    pool = store.get_pool(pid)
+    store.add_desktop(pool, 'pve1', 302, 'new-one')                # a desktop added later
+    vlab_api.backup_job_tick()
+    assert puts == [('b1', {'vmid': '302', 'enabled': 1, 'comment': f'vlab-pool:{pid} lab'})]
 
 
 def test_backup_storages_put_pbs_first(env, monkeypatch):

@@ -789,7 +789,8 @@ def _hand_out(r, username, pool):
         d = mine or (min(desks.values(), key=lambda x: (counts.get(x['id'], 0), x['name'])) if desks else None)
         if not d:
             return None, (jsonify({'error': 'Every desktop of this booking is taken', 'code': 'FULL'}), 409)
-        if not core._acl_set(d['cluster_id'], d['vmid'], username, True):
+        from pegaprox.api.vlab_next import grant_shared
+        if not grant_shared(d, username):
             return None, _bad('VM access list unavailable - try again', 503)
         if not mine:
             rsv.update(r['id'], handed=r['handed'] + [{'desktop_id': d['id'], 'username': username, 'assigned': False}])

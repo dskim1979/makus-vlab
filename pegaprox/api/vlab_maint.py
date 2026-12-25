@@ -916,16 +916,25 @@ def _validate(body, old=None):
             'enabled': 1 if j.get('enabled', True) else 0}, None
 
 
+def _zone_text():
+    """The server's zone as people read it, 'KST +09:00'. A container without time zone data
+    runs in UTC whatever TZ says - this is where an admin sees it."""
+    t = datetime.now().astimezone()
+    off = t.strftime('%z')
+    return f"{t.tzname() or ''} {off[:3]}:{off[3:]}".strip()
+
+
 def _job_view(j):
     v = dict(j)
-    v['next_at'] = next_start(j)
+    # job times are the server's wall clock; with the offset a browser shows the same instant
+    v['next_at'] = store.with_offset(next_start(j), 'minutes')
     return v
 
 
 def _run_view(r):
     v = {k: r[k] for k in ('id', 'job_id', 'job_name', 'kind', 'scan_type', 'trigger', 'started_by', 'started_at',
                            'ended_at', 'state', 'stop', 'settings')}
-    v['window_end'] = datetime.fromtimestamp(r['window_end']).isoformat(timespec='minutes') if r['window_end'] else ''
+    v['window_end'] = store.with_offset(r['window_end'], 'minutes')
     v['counts'] = _counts(r['id'])
     return v
 
@@ -936,7 +945,7 @@ def _item_view(i):
     v['reboot_required'] = bool(i['reboot_required'])
     v['rebooted'] = bool(i['rebooted'])
     for k in ('started_at', 'ended_at', 'busy_since'):
-        v[k] = datetime.fromtimestamp(i[k]).isoformat(timespec='seconds') if i[k] else ''
+        v[k] = store.with_offset(i[k])
     return v
 
 
@@ -947,7 +956,8 @@ def maintenance_overview():
     runs = [_run_row(r) for r in db().query('SELECT * FROM vlab_maint_runs ORDER BY started_at DESC LIMIT 50')]
     return jsonify({'jobs': [_job_view(j) for j in list_jobs()], 'runs': [_run_view(r) for r in runs],
                     'limits': {'max_total': MAX_TOTAL, 'max_per_node': MAX_PER_NODE, 'max_vms': MAX_VMS},
-                    'server_time': datetime.now().isoformat(timespec='minutes')})
+                    # the server's wall clock as is (no offset) and its zone: job times are in it
+                    'server_time': datetime.now().isoformat(timespec='minutes'), 'server_zone': _zone_text()})
 
 
 @bp.route('/api/vlab/admin/maintenance/jobs', methods=['POST'])

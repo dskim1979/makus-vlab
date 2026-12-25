@@ -93,6 +93,11 @@ def arm(desk, mgr, node, username, portal_session='', client_ip=''):
 
 
 def _arm(desk, mgr, node, username, portal_session='', client_ip=''):
+    if logon_ca.eligible(username, desk['id'])[0] and not _others_done(desk, mgr, node, username):
+        # someone else's sign-in still waits in the VM: arming over it would sign their RDP session in
+        # as this user (the VM keeps one). Taken out instead - both see the sign-in screen
+        _clear_someone_elses(desk, mgr, node, username)
+        return False, 'SIGN_IN_BUSY', 'another user is signing in to this desktop'
     with _arms:
         ok, code, info = _arm_now(desk, mgr, node, username, portal_session, client_ip)
     if not ok:
@@ -101,6 +106,41 @@ def _arm(desk, mgr, node, username, portal_session='', client_ip=''):
 
 
 CLEAR_GRACE = 300           # seconds past not_after the VM may still take an armed certificate (its CSP: 2 min)
+OTHERS_WAIT = 20            # seconds a connect waits for another user's armed sign-in to be used
+OTHERS_POLL = 3
+
+
+def _armed_for_other(desk, username):
+    """The desktop's newest certificate when it is armed for another user and may still be taken, else None."""
+    import datetime as _dt
+    rows = logon_ca.issued(1, desktop_id=desk['id'])
+    if not rows or rows[0]['state'] != 'armed' or rows[0]['username'] == username:
+        return None
+    try:
+        left = (_dt.datetime.fromisoformat(rows[0]['not_after']) - _dt.datetime.now(_dt.timezone.utc)).total_seconds()
+    except (TypeError, ValueError):
+        left = 0
+    return rows[0] if left >= -CLEAR_GRACE else None
+
+
+def _others_done(desk, mgr, node, username):
+    """The VM holds one armed sign-in. On a desktop several people use (a shared pool), one user's connect
+    must not replace another's that is still waiting for its RDP session. True when there is none, or it
+    was used (or expired) within OTHERS_WAIT; False when it still waits."""
+    from pegaprox.api.vlab_next import _agent_run
+    if not _armed_for_other(desk, username):
+        return True
+    deadline = time.monotonic() + OTHERS_WAIT
+    while True:
+        try:
+            rc, out, _err, _e = _agent_run(mgr, node, int(desk['vmid']), [EXE, 'status'], wait=8)
+        except Exception:
+            rc, out = None, ''
+        if rc == 0 and _kv(out).get('state') != 'armed':
+            return True             # used by its RDP session (or gone): the slot is free
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(OTHERS_POLL)
 
 
 def _clear_someone_elses(desk, mgr, node, username):
@@ -108,17 +148,9 @@ def _clear_someone_elses(desk, mgr, node, username):
     still armed in the VM for someone else must not sign this user's RDP session in as that one (a
     shared desktop, or one handed to another user). A failed prepare already forgets it in the VM;
     this covers the refusals made before the VM is asked."""
-    import datetime as _dt
     from pegaprox.api.vlab_next import _agent_run
-    rows = logon_ca.issued(1, desktop_id=desk['id'])
-    if not rows or rows[0]['state'] != 'armed' or rows[0]['username'] == username:
-        return False
-    r = rows[0]
-    try:
-        left = (_dt.datetime.fromisoformat(r['not_after']) - _dt.datetime.now(_dt.timezone.utc)).total_seconds()
-    except (TypeError, ValueError):
-        left = 0
-    if left < -CLEAR_GRACE:
+    r = _armed_for_other(desk, username)
+    if not r:
         return False
     rc, out, _err, e = _agent_run(mgr, node, int(desk['vmid']), [EXE, 'clear'], wait=8)
     if rc == 0:

@@ -88,7 +88,7 @@ def _admins(title, text, data):
 def _why(reason):
     k = (reason or {}).get('kind')
     if k == 'hold':
-        return f"사용자가 '작업 중'으로 표시함 ({str(reason.get('until', ''))[:16].replace('T', ' ')} UTC 까지)"
+        return f"사용자가 '작업 중'으로 표시함 ({store.local_text(reason.get('until')) or str(reason.get('until', ''))[:16]} 까지)"
     if k == 'job':
         return f"빌드 작업 실행 중: {reason.get('job', '')}"
     if k == 'gpu':

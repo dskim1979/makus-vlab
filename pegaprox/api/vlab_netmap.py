@@ -106,9 +106,9 @@ def _desktop(mgr, d, node, isolated, from_bridge, recorded_nic, running=False):
     out = {'bridge': '', 'nic': '', 'vlan': None, 'nic_fw': None, 'vm_fw': None, 'policy_in': '', 'error': '', 'ips': []}
     path = _vm_path(node, d.get('vm_type'), d['vmid'])
     try:
-        if running and d.get('vm_type', 'qemu') == 'qemu':
+        if running:
             try:
-                out['ips'] = netiso.ipv4s(mgr._fetch_qemu_ips(node, int(d['vmid'])))
+                out['ips'] = vlab_netiso.guest_ips(mgr, node, d.get('vm_type'), d['vmid'])
             except Exception:
                 pass
         cfg = _data(mgr._api_get(_fw(mgr, f'{path}/config'), timeout=8))
@@ -128,7 +128,7 @@ def _desktop(mgr, d, node, isolated, from_bridge, recorded_nic, running=False):
         if isolated:
             o = _data(mgr._api_get(_fw(mgr, f'{path}/firewall/options'), timeout=8))
             if isinstance(o, dict):
-                out.update(vm_fw=bool(int(o.get('enable') or 0)), policy_in=o.get('policy_in') or 'ACCEPT')
+                out.update(vm_fw=bool(int(o.get('enable') or 0)), policy_in=o.get('policy_in') or 'DROP')    # unset is DROP in Proxmox
     except Exception as e:
         out['error'] = str(e)[:200]
     return out

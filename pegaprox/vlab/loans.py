@@ -120,12 +120,27 @@ def _side_ticks():
         from pegaprox.api.vlab_netseg import netseg_tick         # 네트워크 분리: desktops onto their segment's VNet
         netseg_tick()
 
+    def pool_backup():
+        from pegaprox.api.vlab import backup_job_tick             # pool backup jobs follow the pool's desktops
+        backup_job_tick()
+
+    def shared_acl():
+        from pegaprox.api.vlab_next import shared_acl_tick     # shared pools: access taken back from who they no longer reach
+        shared_acl_tick()
+
+    def file_sessions():
+        from pegaprox.api.vlab import file_session_tick         # .rdp / .vv sessions closed once nobody is on the desktop
+        file_session_tick()
+
     for name, on, fn in (('operations notices', True, ops),
+                         ('pool backup jobs', True, pool_backup),
                          ('LAB booking reminders', features.enabled('lab'), bookings),
                          ('card / board bookings', features.enabled('gpuai') or features.enabled('fpga'), cards),
                          ('growth forecast', True, forecast),
                          ('network isolation', True, pool_netiso),
-                         ('network segments', True, pool_netseg)):
+                         ('network segments', True, pool_netseg),
+                         ('shared pool access', True, shared_acl),
+                         ('file sessions', True, file_sessions)):
         if not on:
             continue
         try:

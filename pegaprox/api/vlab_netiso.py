@@ -15,11 +15,14 @@ The minute loop (pegaprox/vlab/loans.py) calls netiso_tick: a pool is synced whe
 its desktops or the gateway's addresses changed, and every NETISO_EVERY for the desktops'
 addresses. A pool whose switch went off, or a desktop that left it, gets its firewall back:
 the vlab-netiso rule out, the policies ACCEPT, the VM firewall off again if this turned it on.
+A deleted pool's group vlab-<h> and ipset vlabd-<h> go with it (sweep_leftovers: only those
+named and commented as made here, and only once nothing uses them; retried every hour).
 Nothing is applied while the cluster has no gateway address: DROP without one would cut the
 desktops off from MOAVI itself.
 """
 
 import logging
+import re
 import time
 
 from flask import Blueprint, jsonify, request
@@ -67,7 +70,8 @@ def cluster_firewall(mgr):
         logging.info(f"[VLAB] netiso: datacenter firewall options: HTTP {getattr(r, 'status_code', None)} "
                      f"{(getattr(r, 'text', '') or '')[:200]}")
         return None
-    return {'enable': bool(int(d.get('enable') or 0)), 'policy_in': d.get('policy_in') or 'ACCEPT'}
+    # policy_in not set is DROP in Proxmox (datacenter and guest firewall alike)
+    return {'enable': bool(int(d.get('enable') or 0)), 'policy_in': d.get('policy_in') or 'DROP'}
 
 
 # --- cluster objects -------------------------------------------------------------------------------
@@ -110,19 +114,91 @@ def _ensure_group(mgr, name, rules, comment):
     return True
 
 
+def _drop_object(mgr, path):
+    """A cluster group or ipset: emptied, then removed. Raises when the removal fails."""
+    if path.startswith('/cluster/firewall/groups/'):
+        for r in sorted(_data(mgr._api_get(_fw(mgr, path), timeout=8)) or [], key=lambda r: -int(r.get('pos', 0))):
+            mgr._api_delete(_fw(mgr, f"{path}/{int(r['pos'])}"), timeout=10)
+    else:
+        for e in _data(mgr._api_get(_fw(mgr, path), timeout=8)) or []:
+            mgr._api_delete(_fw(mgr, f"{path}/{str(e.get('cidr')).replace('/', '%2F')}"), timeout=10)
+    _ok(mgr._api_delete(_fw(mgr, path), timeout=10), path)
+
+
 def _drop_cluster_objects(mgr, pool_id):
     """The pool's group and ipset, once nothing uses them (best effort)."""
     for path in (f'/cluster/firewall/groups/{netiso.group_name(pool_id)}', f'/cluster/firewall/ipset/{netiso.ipset_name(pool_id)}'):
         try:
-            if path.startswith('/cluster/firewall/groups/'):
-                for r in sorted(_data(mgr._api_get(_fw(mgr, path), timeout=8)) or [], key=lambda r: -int(r.get('pos', 0))):
-                    mgr._api_delete(_fw(mgr, f"{path}/{int(r['pos'])}"), timeout=10)
-            else:
-                for e in _data(mgr._api_get(_fw(mgr, path), timeout=8)) or []:
-                    mgr._api_delete(_fw(mgr, f"{path}/{str(e.get('cidr')).replace('/', '%2F')}"), timeout=10)
-            mgr._api_delete(_fw(mgr, path), timeout=10)
+            _drop_object(mgr, path)
         except Exception as e:
             logging.info(f'[VLAB] netiso: {path} left in place: {str(e)[:200]}')
+
+
+_OWN_GROUP = re.compile(r'^vlab-([0-9a-f]{8})$')
+_OWN_IPSET = re.compile(r'^vlabd-([0-9a-f]{8})$')
+OWN_COMMENT = 'MOAVI Desk pool'      # how the comment of every pool group / ipset made here starts
+SWEEP_EVERY = 3600
+_swept = {}                          # cluster id -> when its leftovers were last looked for
+
+
+def sweep_leftovers(mgr, cluster_id):
+    """Groups vlab-<h> and ipsets vlabd-<h> made here (name and comment both ours) for a pool that
+    no longer exists - the pool deleted, or its isolation turned off with no desktop applied. Those
+    of a pool that exists or still has a desktop applied stay; so does an ipset a remaining group
+    still names. Best effort; returns the names removed."""
+    _swept[cluster_id] = time.time()
+    live = {netiso._h(p['id']) for p in store.list_pools()} | {netiso._h(r['pool_id']) for r in netiso.applied_rows()}
+    groups = _data(mgr._api_get(_fw(mgr, '/cluster/firewall/groups'), timeout=8))
+    sets = _data(mgr._api_get(_fw(mgr, '/cluster/firewall/ipset'), timeout=8))
+    if not isinstance(groups, list) or not isinstance(sets, list):
+        return []
+
+    def gone(o, key, rx):
+        m = rx.match(str(o.get(key) or ''))
+        return bool(m) and m.group(1) not in live and str(o.get('comment') or '').startswith(OWN_COMMENT)
+    gone_groups = [g['group'] for g in groups if gone(g, 'group', _OWN_GROUP)]
+    gone_sets = [s['name'] for s in sets if gone(s, 'name', _OWN_IPSET)]
+    if gone_sets:
+        named = set()
+        for g in groups:
+            if g.get('group') in gone_groups:
+                continue
+            for r in _data(mgr._api_get(_fw(mgr, f"/cluster/firewall/groups/{g.get('group')}"), timeout=8)) or []:
+                for k in ('source', 'dest'):
+                    for x in str(r.get(k) or '').split(','):
+                        x = x.strip().lstrip('+')
+                        named.add(x[3:] if x.startswith('dc/') else x)
+        gone_sets = [n for n in gone_sets if n not in named]
+    removed = []
+    for path in [f'/cluster/firewall/groups/{n}' for n in gone_groups] + [f'/cluster/firewall/ipset/{n}' for n in gone_sets]:
+        try:
+            _drop_object(mgr, path)
+            removed.append(path.rsplit('/', 1)[1])
+        except Exception as e:
+            logging.info(f'[VLAB] netiso: {path} left in place: {str(e)[:200]}')
+    if removed:
+        log_audit('system', 'vlab.netiso.cleanup',
+                  f"cluster {cluster_id}: firewall objects of pools that are gone removed: {', '.join(removed)[:400]}", '')
+    return removed
+
+
+def pool_deleted(pool):
+    """A pool was deleted: its group and ipset go now if nothing uses them (the hourly sweep in
+    netiso_tick takes what is still named somewhere, or a cluster not connected now)."""
+    mgr = cluster_managers.get(pool.get('cluster_id'))
+    if not mgr or not getattr(mgr, 'is_connected', False):
+        _swept.pop(pool.get('cluster_id'), None)
+        return
+    try:
+        sweep_leftovers(mgr, pool['cluster_id'])
+    except Exception as e:
+        logging.info(f"[VLAB] netiso: leftovers of pool {pool.get('name')}: {str(e)[:200]}")
+
+
+def guest_ips(mgr, node, vm_type, vmid):
+    """A running desktop's IPv4 addresses: the guest agent of a VM, /interfaces of a container."""
+    fetch = mgr._fetch_lxc_ips if vm_type == 'lxc' else mgr._fetch_qemu_ips
+    return netiso.ipv4s(fetch(node, int(vmid)) or [])
 
 
 # --- one desktop -----------------------------------------------------------------------------------
@@ -196,9 +272,9 @@ def _ensure_peer_ipset(mgr, other, vms):
     desks = [d for d in store.list_desktops(other['id']) if d.get('vmid')]
     for d in desks:
         vm = vms.get(int(d['vmid'])) or {}
-        if vm.get('status') == 'running' and d.get('vm_type', 'qemu') == 'qemu':
+        if vm.get('status') == 'running':
             running.add(d['id'])
-            for ip in netiso.ipv4s(mgr._fetch_qemu_ips(vm.get('node') or d['node'], int(d['vmid']))):
+            for ip in guest_ips(mgr, vm.get('node') or d['node'], d.get('vm_type'), d['vmid']):
                 addrs[ip] = d['id']
     ids = {d['id'] for d in desks}
     _ensure_ipset(mgr, netiso.ipset_name(other['id']), addrs, f"MOAVI Desk pool {other['name']} (vlab-netiso)"[:100],
@@ -247,9 +323,9 @@ def sync_pool(pool, force=False, confirm=True):
         addrs, running = {}, set()
         for d in desks:
             vm = vms.get(int(d['vmid'])) or {}
-            if vm.get('status') == 'running' and d.get('vm_type', 'qemu') == 'qemu':
+            if vm.get('status') == 'running':      # VMs (guest agent) and containers alike
                 running.add(d['id'])
-                for ip in netiso.ipv4s(mgr._fetch_qemu_ips(vm.get('node') or d['node'], int(d['vmid']))):
+                for ip in guest_ips(mgr, vm.get('node') or d['node'], d.get('vm_type'), d['vmid']):
                     addrs[ip] = d['id']
         ids = {d['id'] for d in desks}
         _ensure_ipset(mgr, ipset, addrs, f"MOAVI Desk pool {pool['name']} (vlab-netiso)"[:100],
@@ -309,6 +385,14 @@ def netiso_tick():
                 except Exception:
                     pass
                 netiso.forget(row['desktop_id'])
+    for cid, mgr in list(cluster_managers.items()):    # groups / ipsets of pools that are gone
+        if getattr(mgr, 'is_connected', False) is True and getattr(mgr, 'cluster_type', 'proxmox') == 'proxmox' \
+                and time.time() - _swept.get(cid, 0) >= SWEEP_EVERY \
+                and ha.confirm_step('firewall objects of deleted pools'):
+            try:
+                sweep_leftovers(mgr, cid)
+            except Exception as e:
+                logging.info(f'[VLAB] netiso: leftovers in {cid}: {str(e)[:200]}')
 
 
 def desktop_added(pool):

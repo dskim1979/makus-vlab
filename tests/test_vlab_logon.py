@@ -767,3 +767,43 @@ def test_the_crl_url_follows_the_consoles_address_not_a_written_in_one(monkeypat
     assert logon_ca.default_crl_url() == ''
     import pathlib
     assert '192.168.0.55' not in pathlib.Path(logon_ca.__file__).read_text(encoding='utf-8').split('def default_crl_url')[0]
+
+
+def test_a_second_user_does_not_replace_a_sign_in_still_waiting_in_the_vm(sso, monkeypatch):
+    """The VM keeps one armed sign-in. On a desktop two people use, bob's connect while alice's is still
+    waiting for her RDP session must not arm over it (her session would come up as bob): bob waits for
+    hers to be used and is then armed; when it is never used, hers is cleared and bob gets none."""
+    _make(sso['admin'], 'bob')
+    monkeypatch.setattr(vlab_logon, 'OTHERS_WAIT', 0.2)
+    monkeypatch.setattr(vlab_logon, 'OTHERS_POLL', 0.05)
+    g, desk = sso['g'], sso['desk']
+    orig = g._answer
+    held = {'state': 'none'}
+
+    def answer(cmd, stdin):
+        if cmd[-1] == 'status':
+            return {'exitcode': 0, 'out-data': f"version=1.3.4\ncp=registered\nlsa_ppl=off\nstate={held['state']}\n"}
+        if cmd[-1] == 'clear':
+            held['state'] = 'none'
+        out = orig(cmd, stdin)
+        if cmd[-1] == 'arm' and out['exitcode'] == 0:
+            held['state'] = 'armed'
+        return out
+    g._answer = answer
+    arms = lambda: [g.armed[0]['user']] if g.armed else []
+    assert vlab_logon.arm(desk, sso['mgr'], 'pve1', 'alice')[0]
+    # alice's RDP session never comes: bob is not armed over it, hers is taken out
+    ok, code, _ = vlab_logon.arm(desk, sso['mgr'], 'pve1', 'bob')
+    assert not ok and code == 'SIGN_IN_BUSY' and arms() == ['alice']
+    assert held['state'] == 'none'
+    assert logon_ca.issued(1, desktop_id=desk['id'])[0]['state'] == 'cleared'
+    # alice armed again and her session takes it while bob waits: bob is armed after it
+    g.key, g.csr = _csr()
+    assert vlab_logon.arm(desk, sso['mgr'], 'pve1', 'alice')[0]
+    import threading
+    threading.Timer(0.05, lambda: held.update(state='used')).start()
+    g.key, g.csr = _csr()
+    ok, code, info = vlab_logon.arm(desk, sso['mgr'], 'pve1', 'bob')
+    assert ok, (code, info)
+    assert arms() == ['bob']
+    assert [r['state'] for r in logon_ca.issued(desktop_id=desk['id']) if r['username'] == 'bob'] == ['armed']

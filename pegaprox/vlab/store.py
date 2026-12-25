@@ -116,6 +116,15 @@ _SCHEMA = (
         last_finished TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL
     )''',
+    # the core VM ACL entries a shared pool's connect added (route_shared, a booking's hand-out):
+    # only these are taken back when the pool no longer reaches the user (vlab_next.shared_acl_tick)
+    '''CREATE TABLE IF NOT EXISTS vlab_shared_acl (
+        cluster_id TEXT NOT NULL,
+        vmid INTEGER NOT NULL,
+        username TEXT NOT NULL,
+        granted_at TEXT NOT NULL,
+        PRIMARY KEY (cluster_id, vmid, username)
+    )''',
 )
 
 _lock = threading.Lock()
@@ -141,6 +150,32 @@ def db():
 
 def now():
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
+
+
+def with_offset(ts, timespec='seconds'):
+    """A time for the API: ISO with the server's UTC offset, '' for none.
+
+    Takes a naive server-local datetime or ISO string (what datetime.now() wrote), an aware
+    one, or epoch seconds. A browser reads an ISO string without an offset as ITS local time,
+    so a naive one is off by the zone difference; stored formats stay as they are."""
+    if ts in (None, '', 0):
+        return ''
+    try:
+        if isinstance(ts, (int, float)):
+            t = datetime.fromtimestamp(ts)
+        elif isinstance(ts, datetime):
+            t = ts
+        else:
+            t = datetime.fromisoformat(str(ts).strip().replace('Z', '+00:00'))
+        return t.astimezone().isoformat(timespec=timespec)
+    except (ValueError, OverflowError, OSError):
+        return ts if isinstance(ts, str) else ''
+
+
+def local_text(ts):
+    """'YYYY-MM-DD HH:MM' in the server's zone, for message text; a naive value is server-local."""
+    s = with_offset(ts)
+    return s[:16].replace('T', ' ') if s else ''
 
 
 def new_id(prefix):
@@ -324,6 +359,27 @@ def desktops_of_user(username):
                          WHERE d.assigned_user = ? AND p.enabled = 1
                          ORDER BY d.name''', (username,))
     return [dict(r) for r in rows]
+
+
+# --- VM ACL entries a shared pool added ---------------------------------------
+
+def note_shared_acl(cluster_id, vmid, username):
+    db().execute('INSERT OR IGNORE INTO vlab_shared_acl (cluster_id, vmid, username, granted_at) VALUES (?, ?, ?, ?)',
+                 (cluster_id, int(vmid), username, now()))
+
+
+def shared_acls():
+    return [dict(r) for r in db().query('SELECT * FROM vlab_shared_acl ORDER BY cluster_id, vmid, username')]
+
+
+def is_shared_acl(cluster_id, vmid, username):
+    return db().query_one('SELECT 1 FROM vlab_shared_acl WHERE cluster_id = ? AND vmid = ? AND username = ?',
+                          (cluster_id, int(vmid), username)) is not None
+
+
+def forget_shared_acl(cluster_id, vmid, username):
+    db().execute('DELETE FROM vlab_shared_acl WHERE cluster_id = ? AND vmid = ? AND username = ?',
+                 (cluster_id, int(vmid), username))
 
 
 # --- loans -------------------------------------------------------------------
