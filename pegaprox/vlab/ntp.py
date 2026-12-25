@@ -7,11 +7,12 @@ everything keeps the clock it had before (the bundled DC serves the host's clock
 their own setting). Set, it reaches:
 
   bundled DC   its start script (deploy/directory/entrypoint.sh in the console repository) asks
-               GET /api/vlab/ntp/servers every minute over the compose network and gives chrony
-               `server <x> iburst` lines; chrony keeps -x (it never sets the host's clock) and so
-               serves the NTP server's time, signed for domain members as before, with the host's
-               clock (local stratum 8) as the fallback. It writes what it does to ntp-state in the
-               vlab-directory-out volume, read here (dc_state).
+               GET /api/vlab/ntp/servers every minute over the compose network. With servers its
+               chrony runs without -x (cap_add SYS_TIME) and sets the host's kernel clock from them
+               (makestep 1 3): one clock for the KDC (Kerberos), the engine and the desktops. No
+               servers: -x as before (serves the host's clock, never sets it). chronyd refused
+               without -x (no SYS_TIME): -x on the local clock only, mode=fallback. It writes what
+               it does to ntp-state in the vlab-directory-out volume, read here (dc_state).
   desktops     through the guest agent (pegaprox/api/vlab_ntp.py, the minute loop at most every
                NTP_EVERY): Windows in a domain keeps NT5DS (it follows its DC; a manual peer list
                MOAVI set before goes back to the domain hierarchy), Windows outside one gets a
@@ -353,7 +354,8 @@ def dc_state():
     """The bundled DC's NTP as its start script last wrote it (ntp-state in vlab-directory-out)."""
     from pegaprox.vlab import directory
     d = directory.config()
-    out = {'on': bool(d['enabled']), 'address': d['ip'], 'servers': [], 'state': 'off' if not d['enabled'] else 'unknown',
+    out = {'on': bool(d['enabled']), 'address': d['ip'], 'servers': [], 'mode': '',
+           'state': 'off' if not d['enabled'] else 'unknown',
            'source': '', 'offset': None, 'stratum': None, 'at': None}
     if not d['enabled']:
         return out
@@ -367,11 +369,14 @@ def dc_state():
     except ValueError:
         at = 0
     out['servers'] = (kv.get('servers') or '').split()
+    out['mode'] = (kv.get('mode') or '').strip()      # serve | discipline | fallback
     out['at'] = at or None
     tr = parse_tracking(kv.get('tracking') or '')
     out.update({k: tr.get(k) for k in ('source', 'offset', 'stratum') if k in tr})
     if not at or time.time() - at > DC_STATE_STALE:
         out['state'] = 'stale'
+    elif out['mode'] == 'fallback':
+        out['state'] = 'fallback'       # servers set, but chrony may not set the clock (cap_add SYS_TIME missing)
     elif not out['servers']:
         out['state'] = 'host'           # serving the host's clock (the setting off, or not taken yet)
     else:

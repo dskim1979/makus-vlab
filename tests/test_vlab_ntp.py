@@ -116,6 +116,16 @@ def test_dc_state_from_its_file(db, monkeypatch, tmp_path):
         encoding='utf-8')
     st = ntp.dc_state()
     assert st['state'] == 'synced' and st['servers'] == ['time.example.com'] and st['offset'] == 1.5
+    assert st['mode'] == ''
+    (tmp_path / 'ntp-state').write_text(f"servers=time.example.com\nmode=fallback\ntracking=\nat={int(time.time())}\n",
+                                        encoding='utf-8')
+    st = ntp.dc_state()
+    assert st['state'] == 'fallback' and st['mode'] == 'fallback'      # no SYS_TIME: the console says so
+    (tmp_path / 'ntp-state').write_text(f"servers=time.example.com\nmode=discipline\n"
+                                        f"tracking=C0A80001,192.168.0.1,3,1,0.25,0,0,0,0,0,0,0,64,Normal\nat={int(time.time())}\n",
+                                        encoding='utf-8')
+    st = ntp.dc_state()
+    assert st['state'] == 'synced' and st['mode'] == 'discipline' and st['offset'] == -0.25   # 0.25 s slow of NTP time
     (tmp_path / 'ntp-state').write_text(f"servers=\ntracking=\nat={int(time.time())}\n", encoding='utf-8')
     assert ntp.dc_state()['state'] == 'host'
     (tmp_path / 'ntp-state').write_text("servers=a\ntracking=\nat=1000\n", encoding='utf-8')
