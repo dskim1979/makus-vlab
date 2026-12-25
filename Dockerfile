@@ -8,6 +8,9 @@ LABEL org.label-schema.vcs-url="https://github.com/dskim1979/makus-vlab"
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 
 # Install system dependencies
+# MAKUS Dec 2026 - tzdata named here: Debian 13 no longer counts it as required, and without
+# /usr/share/zoneinfo TZ=Asia/Seoul silently means UTC. The engine keeps server-local wall times
+# (maintenance windows, reservations, the audit log), which were then 9 hours off in Korea.
 # MK 2026-06-10 — `apt-get upgrade -y` pulls the latest Debian security patches
 # at build time (incl. the openssl ~deb13u2 fix for CVE-2026-45447/7383 et al
 # that Aikido flagged). For that to actually take effect the release build runs
@@ -19,9 +22,9 @@ LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 # headers pillow builds against
 ARG TARGETARCH
 ARG TARGETVARIANT
-RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
+RUN apt-get update && apt-get upgrade -y && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     gcc libffi-dev libssl-dev \
-    openssh-client sshpass \
+    openssh-client sshpass tzdata \
     $(if [ "$TARGETARCH/$TARGETVARIANT" = "arm/v7" ]; then echo g++ make zlib1g-dev libjpeg62-turbo-dev; fi) \
     && rm -rf /var/lib/apt/lists/*
 

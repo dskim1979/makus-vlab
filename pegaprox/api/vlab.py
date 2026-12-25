@@ -4038,6 +4038,12 @@ def audit_log():
         q=q, user=(a.get('user') or '').strip()[:80], date_from=(a.get('date_from') or '').strip(),
         date_to=(a.get('date_to') or '').strip(), offset=offset, limit=limit)
     keep = ('id', 'timestamp', 'user', 'action', 'details', 'ip_address', 'cluster', 'severity')
-    return jsonify({'entries': [{k: r.get(k) for k in keep if k in r} for r in rows],
+    entries = [{k: r.get(k) for k in keep if k in r} for r in rows]
+    for e in entries:
+        # stored as the server's naive local time (the date filter compares with that); the
+        # answer carries the offset so the browser shows the same instant
+        if e.get('timestamp'):
+            e['timestamp'] = store.with_offset(e['timestamp'], 'auto')
+    return jsonify({'entries': entries,
                     'total': total, 'offset': offset, 'limit': limit,
                     'has_more': (offset + len(rows)) < total})

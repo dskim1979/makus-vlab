@@ -20,6 +20,7 @@ services:
     restart: unless-stopped
     environment:
       PEGAPROX_BEHIND_PROXY: "1"
+      TZ: ${TZ:-Asia/Seoul}   # the zone schedules and times are kept in (maintenance windows, reservations)
       # PEGAPROX_TRUSTED_PROXIES: "172.16.0.0/12"
       # PEGAPROX_ALLOWED_ORIGINS: "https://vlab.example.com"
 

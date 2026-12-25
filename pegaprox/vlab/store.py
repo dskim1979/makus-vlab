@@ -143,6 +143,32 @@ def now():
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
 
 
+def with_offset(ts, timespec='seconds'):
+    """A time for the API: ISO with the server's UTC offset, '' for none.
+
+    Takes a naive server-local datetime or ISO string (what datetime.now() wrote), an aware
+    one, or epoch seconds. A browser reads an ISO string without an offset as ITS local time,
+    so a naive one is off by the zone difference; stored formats stay as they are."""
+    if ts in (None, '', 0):
+        return ''
+    try:
+        if isinstance(ts, (int, float)):
+            t = datetime.fromtimestamp(ts)
+        elif isinstance(ts, datetime):
+            t = ts
+        else:
+            t = datetime.fromisoformat(str(ts).strip().replace('Z', '+00:00'))
+        return t.astimezone().isoformat(timespec=timespec)
+    except (ValueError, OverflowError, OSError):
+        return ts if isinstance(ts, str) else ''
+
+
+def local_text(ts):
+    """'YYYY-MM-DD HH:MM' in the server's zone, for message text; a naive value is server-local."""
+    s = with_offset(ts)
+    return s[:16].replace('T', ' ') if s else ''
+
+
 def new_id(prefix):
     return f'{prefix}_{uuid.uuid4().hex[:12]}'
 

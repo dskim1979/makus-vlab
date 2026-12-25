@@ -224,7 +224,7 @@ def test_a_desktop_in_use_is_put_off_or_skipped(mt):
     run_id = mt['admin'].get('/api/vlab/admin/maintenance').get_json()['runs'][0]['id']
     item = {i['vmid']: i for i in _detail(mt, run_id)['items']}[113]
     assert item['state'] == 'queued' and item['code'] == 'BUSY' and item['deferrals'] == 1 and 'alice' in item['detail']
-    assert item['busy_since'] == at.isoformat(timespec='seconds')
+    assert item['busy_since'] == at.astimezone().isoformat(timespec='seconds')
     g.users[113] = []
     _tick(mt, at)
     assert sorted(g.running()) == [113, 119]
@@ -248,7 +248,7 @@ def test_a_desktop_in_use_until_the_end_is_skipped_as_in_use(mt):
     _tick(mt, day + timedelta(hours=3))
     run_id = mt['admin'].get('/api/vlab/admin/maintenance').get_json()['runs'][0]['id']
     item = _detail(mt, run_id)['items'][0]
-    assert item['busy_since'] == first.isoformat(timespec='seconds') and item['deferrals'] == 2   # since the first time
+    assert item['busy_since'] == first.astimezone().isoformat(timespec='seconds') and item['deferrals'] == 2   # since the first time
     _tick(mt, day + timedelta(hours=5, minutes=1))
     d = _detail(mt, run_id)
     assert d['run']['state'] == 'done'

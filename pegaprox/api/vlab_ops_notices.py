@@ -17,6 +17,12 @@ from pegaprox.utils.audit import get_client_ip, log_audit
 from pegaprox.utils.auth import require_auth
 from pegaprox.vlab import ops_notices as ops
 
+
+def _local(iso):
+    """A stored UTC time as the server's local 'YYYY-MM-DD HH:MM' for message text."""
+    from pegaprox.vlab import store
+    return store.local_text(iso)
+
 bp = Blueprint('vlab_ops_notices', __name__)
 
 TASK_EVERY = 120
@@ -95,7 +101,7 @@ def pair_check(s, st, at=None):
         if e['event'] == 'down':
             title = f"대기 서버 응답 없음: {who}"
             text = (f"대기 서버 {who}{site} 가 {s['pair_down_min']}분 넘게 응답하지 않습니다"
-                    + (f" (마지막 응답 {e['since'][:16].replace('T', ' ')} UTC)" if e.get('since') else '')
+                    + (f" (마지막 응답 {_local(e['since'])})" if e.get('since') else '')
                     + ". 지금 활성 서버가 멈추면 넘겨받을 서버가 없습니다." + (f"\n오류: {m['last_error']}" if m.get('last_error') else ''))
             sev = 'critical'
         else:
