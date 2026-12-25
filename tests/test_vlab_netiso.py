@@ -80,6 +80,7 @@ class FakePVE:
     def __init__(self, vms):
         self.dc = {'enable': 1, 'policy_in': 'DROP'}
         self.ipsets, self.groups = {}, {}
+        self.comments = {}      # group / ipset name -> its comment
         self.vms = vms          # vmid -> {'config', 'rules', 'options', 'ips'}
         self.writes = []
 
@@ -91,14 +92,14 @@ class FakePVE:
         if p == '/cluster/firewall/options':
             return Resp(self.dc)
         if p == '/cluster/firewall/ipset':
-            return Resp([{'name': n} for n in self.ipsets])
+            return Resp([{'name': n, 'comment': self.comments.get(n, '')} for n in self.ipsets])
         if p.startswith('/cluster/firewall/ipset/'):
             return Resp(self.ipsets.get(p.rsplit('/', 1)[1], []))
         if p == '/cluster/firewall/groups':
-            return Resp([{'group': n} for n in self.groups])
+            return Resp([{'group': n, 'comment': self.comments.get(n, '')} for n in self.groups])
         if p.startswith('/cluster/firewall/groups/'):
             return Resp([dict(r, pos=i) for i, r in enumerate(self.groups[p.rsplit('/', 1)[1]])])
-        m = re.match(r'/nodes/[^/]+/qemu/(\d+)/(config|firewall/rules|firewall/options)$', p)
+        m = re.match(r'/nodes/[^/]+/(?:qemu|lxc)/(\d+)/(config|firewall/rules|firewall/options)$', p)
         vm = self.vms.get(int(m.group(1))) if m else None
         if vm is None:
             return Resp(None, 500)
@@ -113,21 +114,23 @@ class FakePVE:
         self.writes.append(('POST', p, data))
         if p == '/cluster/firewall/ipset':
             self.ipsets[data['name']] = []
+            self.comments[data['name']] = data.get('comment', '')
         elif p.startswith('/cluster/firewall/ipset/'):
             self.ipsets[p.rsplit('/', 1)[1]].append({'cidr': data['cidr'], 'comment': data.get('comment')})
         elif p == '/cluster/firewall/groups':
             self.groups[data['group']] = []
+            self.comments[data['group']] = data.get('comment', '')
         elif p.startswith('/cluster/firewall/groups/'):
             self.groups[p.rsplit('/', 1)[1]].insert(0, dict(data))
         else:
-            vm = self.vms[int(re.search(r'/qemu/(\d+)/', p).group(1))]
+            vm = self.vms[int(re.search(r'/(?:qemu|lxc)/(\d+)/', p).group(1))]
             vm['rules'].insert(0, {k: v for k, v in data.items() if k != 'pos'})
         return Resp(None)
 
     def put(self, url, data=None, **k):
         p = self._path(url)
         self.writes.append(('PUT', p, data))
-        vm = self.vms[int(re.search(r'/qemu/(\d+)/', p).group(1))]
+        vm = self.vms[int(re.search(r'/(?:qemu|lxc)/(\d+)/', p).group(1))]
         (vm['config'] if p.endswith('/config') else vm['options']).update(data)
         return Resp(None)
 
@@ -144,7 +147,7 @@ class FakePVE:
             kind, name = p.split('/')[-2:]
             (self.groups if kind == 'groups' else self.ipsets).pop(name, None)
         else:
-            vm = self.vms[int(re.search(r'/qemu/(\d+)/', p).group(1))]
+            vm = self.vms[int(re.search(r'/(?:qemu|lxc)/(\d+)/', p).group(1))]
             vm['rules'].pop(int(p.rsplit('/', 1)[1]))
         return Resp(None)
 
@@ -166,6 +169,7 @@ def iso(api, seed):
     mgr._api_put.side_effect = pve.put
     mgr._api_delete.side_effect = pve.delete
     mgr._fetch_qemu_ips.side_effect = lambda node, vmid: pve.vms[vmid]['ips']
+    mgr._fetch_lxc_ips.side_effect = lambda node, vmid: pve.vms[vmid]['ips']
     api.set_manager(CID, mgr)
     pool = admin.post('/api/vlab/admin/pools', json={'name': '설계팀', 'type': 'dedicated', 'cluster_id': CID}).get_json()['pool']
     for vmid in (300, 301):
@@ -267,3 +271,73 @@ def test_a_rule_naming_another_pool_keeps_that_pools_addresses(iso):
     peer = netiso.ipset_name(other['id'])
     assert [e['cidr'] for e in pve.ipsets[peer]] == ['192.168.0.23']
     assert any(r.get('source') == f'+{peer}' and r.get('dport') == '445' for r in pve.groups[netiso.group_name(pool['id'])])
+
+
+def test_a_container_desktop_is_in_the_pools_ipset(iso):
+    """An LXC desktop's addresses come from /interfaces (no guest agent): it is in vlabd-<h> like a VM."""
+    admin, pve, pool = iso
+    admin.put(f'/api/vlab/admin/clusters/{CID}/netiso', json={'gateway_sources': ['192.168.0.55']})
+    pve.vms[310] = {'config': {'net0': 'name=eth0,bridge=vmbr0,ip=dhcp'}, 'rules': [], 'options': {}, 'ips': ['192.168.0.31']}
+    from pegaprox.globals import cluster_managers
+    mgr = cluster_managers[CID]
+    mgr.get_vm_resources.return_value = mgr.get_vm_resources.return_value + [
+        {'vmid': 310, 'node': 'pve1', 'name': 'ct-01', 'type': 'lxc', 'status': 'running'}]
+    assert admin.post(f"/api/vlab/admin/pools/{pool['id']}/desktops", json={'vmid': 310}).status_code in (200, 201)
+    admin.put(f"/api/vlab/admin/pools/{pool['id']}/policy", json={'net_isolation': True, 'net_peers': True})
+    st = admin.post(f"/api/vlab/admin/pools/{pool['id']}/netiso/apply").get_json()
+    assert st['problem'] == '', st
+    assert sorted(e['cidr'] for e in pve.ipsets[netiso.ipset_name(pool['id'])]) == ['192.168.0.22', '192.168.0.23', '192.168.0.31']
+    assert pve.vms[310]['options']['policy_in'] == 'DROP' and pve.vms[310]['config']['net0'].endswith(',firewall=1')
+    mgr._fetch_lxc_ips.assert_any_call('pve1', 310)
+    ct = next(d for d in st['desktops'] if d['vmid'] == 310)
+    assert ct['ips'] == ['192.168.0.31']
+
+
+def test_a_deleted_pools_group_and_ipset_leave_the_cluster(iso):
+    from pegaprox.api import vlab_netiso
+    from pegaprox.vlab import store
+    admin, pve, pool = iso
+    admin.put(f'/api/vlab/admin/clusters/{CID}/netiso', json={'gateway_sources': ['192.168.0.55']})
+    admin.put(f"/api/vlab/admin/pools/{pool['id']}/policy", json={'net_isolation': True, 'net_peers': True})
+    admin.post(f"/api/vlab/admin/pools/{pool['id']}/netiso/apply")
+    group, ipset = netiso.group_name(pool['id']), netiso.ipset_name(pool['id'])
+    assert group in pve.groups and ipset in pve.ipsets
+    # the operator's own objects, one even named like ours: never touched
+    pve.groups['vlab-0badc0de'] = [{'type': 'in', 'action': 'ACCEPT', 'source': '+vlabd-0badc0de'}]
+    pve.comments['vlab-0badc0de'] = 'ops'
+    pve.ipsets['vlabd-0badc0de'] = [{'cidr': '10.9.9.9'}]
+    pve.comments['vlabd-0badc0de'] = 'ops'
+    pve.ipsets['office'] = []
+    # another pool's group still naming a gone pool's ipset keeps that ipset
+    pve.ipsets['vlabd-feedbeef'] = [{'cidr': '10.1.1.1'}]
+    pve.comments['vlabd-feedbeef'] = 'MOAVI Desk pool old (vlab-netiso)'
+    pve.groups['mine'] = [{'type': 'in', 'action': 'ACCEPT', 'source': '+dc/vlabd-feedbeef'}]
+    # deleting the pool needs it empty: each desktop out first (that reverts its firewall)
+    for d in store.list_desktops(pool['id']):
+        assert admin.delete(f"/api/vlab/admin/desktops/{d['id']}").status_code == 200
+    assert admin.delete(f"/api/vlab/admin/pools/{pool['id']}").status_code == 200
+    assert group not in pve.groups and ipset not in pve.ipsets
+    assert {'vlab-0badc0de', 'mine'} <= set(pve.groups) and {'vlabd-0badc0de', 'office', 'vlabd-feedbeef', 'vlab-gw'} <= set(pve.ipsets)
+    # once nothing names it, the hourly sweep takes it
+    pve.groups['mine'] = []
+    vlab_netiso._swept.clear()
+    vlab_netiso.netiso_tick()
+    assert 'vlabd-feedbeef' not in pve.ipsets and 'vlabd-0badc0de' in pve.ipsets
+    pve.writes.clear()
+    vlab_netiso.netiso_tick()                           # not again within the hour
+    assert not pve.writes
+
+
+def test_a_pool_with_a_desktop_still_applied_keeps_its_group(iso):
+    from pegaprox.api import vlab_netiso
+    admin, pve, pool = iso
+    admin.put(f'/api/vlab/admin/clusters/{CID}/netiso', json={'gateway_sources': ['192.168.0.55']})
+    admin.put(f"/api/vlab/admin/pools/{pool['id']}/policy", json={'net_isolation': True})
+    admin.post(f"/api/vlab/admin/pools/{pool['id']}/netiso/apply")
+    from pegaprox.vlab import store
+    # gone from MOAVI while its desktops' firewall could not be taken back (the cluster away)
+    store.db().execute('DELETE FROM vlab_desktops WHERE pool_id = ?', (pool['id'],))
+    store.delete_pool(pool['id'])
+    from pegaprox.globals import cluster_managers
+    assert vlab_netiso.sweep_leftovers(cluster_managers[CID], CID) == []
+    assert netiso.group_name(pool['id']) in pve.groups

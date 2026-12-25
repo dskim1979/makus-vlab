@@ -2738,6 +2738,8 @@ def delete_pool(pool_id):
     from pegaprox.vlab import datasets, nas
     nas.forget_pool(pool_id)
     datasets.forget_pool(pool_id)
+    from pegaprox.api import vlab_netiso
+    vlab_netiso.pool_deleted(pool)      # its firewall group / ipset (네트워크 격리) out of the cluster
     log_audit(_user(), 'vlab.pool.delete', f"pool '{pool['name']}'", get_client_ip())
     return jsonify({'success': True})
 
