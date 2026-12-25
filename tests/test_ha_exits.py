@@ -743,6 +743,8 @@ AUTOMATIONS = {
     ('pegaprox/api/vlab_desktpl.py', 'start_generalize'): (1, 'job'),
     # MOAVI Desk: full clones of a pool beyond the first ones, started as the running copies finish
     ('pegaprox/api/vlab.py', 'clone_desktops'): (1, 'job'),
+    # MOAVI Desk: after a desktop restore, its GPU / PCI slots put back as before, then the asked start
+    ('pegaprox/api/vlab.py', 'desktop_restore'): (1, 'job'),
     # MOAVI Desk: Warpgate first-start connect and the removal of a gone desktop's targets
     # (the Warpgate admin API and the DB only, no cluster)
     ('pegaprox/vlab/warpgate.py', 'start_auto_connect'): (1, 'read'),

@@ -49990,7 +49990,7 @@
             "description": "Insufficient permissions"
           }
         },
-        "summary": "A scheduled backup of the pool's desktops, made by the core route with this body. The body names the pool's VMIDs and carries the comment 'vlab-pool:<id> <name>'; other VMs, or a whole-node/all-guests job, are refused here.",
+        "summary": "A scheduled backup of the pool's desktops, made by the core route with this body. The body names the pool's VMIDs and carries the comment 'vlab-pool:<id> <name>'; other VMs, or a whole-node/all-guests job, are refused here. The minute loop keeps its VMIDs on the pool's desktops afterwards (backup_job_tick).",
         "parameters": [
           {
             "name": "pool_id",

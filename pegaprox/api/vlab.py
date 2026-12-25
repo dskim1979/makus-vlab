@@ -1993,7 +1993,7 @@ def desktop_restore(desktop_id):
                   get_client_ip())
         if before is not None:
             upid = (_core_body(resp) or {}).get('task')
-            threading.Thread(target=_after_restore, args=(desk, node, upid, before, bool(data.get('start'))),
+            threading.Thread(target=ha.as_job(_after_restore, f"restore of desktop {desk['vmid']}"), args=(desk, node, upid, before, bool(data.get('start'))),
                              daemon=True, name=f"vlab-restore-{desk['vmid']}").start()
     return resp
 
