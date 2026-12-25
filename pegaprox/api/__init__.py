@@ -75,6 +75,7 @@ def register_blueprints(app):
     from pegaprox.api.vlab_accel_book import bp as vlab_accel_book_bp  # MOAVI Desk: 카드 · 보드 예약
     from pegaprox.api.vlab_forecast import bp as vlab_forecast_bp  # MOAVI Desk: 증설 예측
     from pegaprox.api.vlab_netiso import bp as vlab_netiso_bp  # MOAVI Desk: 네트워크 격리 (pool policy -> Proxmox firewall)
+    from pegaprox.api.vlab_ntp import bp as vlab_ntp_bp  # MOAVI Desk: 시간 동기화 (NTP: DC, desktops, node offsets)
     from pegaprox.api.vlab_netseg import bp as vlab_netseg_bp  # MOAVI Desk: 네트워크 분리 (SDN VNet segments, IPAM)
     from pegaprox.api.vlab_netmap import bp as vlab_netmap_bp  # MOAVI Desk: 네트워크 구성도 (what is separated, what is open, what is wrong)
     from pegaprox.api.vlab_directory import bp as vlab_directory_bp  # MOAVI Desk: 내장 디렉터리 (Samba AD DC) · 도메인 가입
@@ -155,6 +156,7 @@ def register_blueprints(app):
     app.register_blueprint(vlab_accel_book_bp)
     app.register_blueprint(vlab_forecast_bp)
     app.register_blueprint(vlab_netiso_bp)
+    app.register_blueprint(vlab_ntp_bp)
     app.register_blueprint(vlab_netseg_bp)
     app.register_blueprint(vlab_netmap_bp)
     app.register_blueprint(vlab_warpgate_bp)

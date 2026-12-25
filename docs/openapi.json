@@ -66164,6 +66164,100 @@
         ]
       }
     },
+    "/api/vlab/admin/ntp": {
+      "get": {
+        "operationId": "vlab_ntp.get_ntp_get",
+        "tags": [
+          "vlab_ntp"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Insufficient permissions"
+          }
+        },
+        "x-pegaprox-auth": "decorator",
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionId": []
+          }
+        ],
+        "x-pegaprox-permissions": [
+          "admin.settings"
+        ]
+      },
+      "put": {
+        "operationId": "vlab_ntp.put_ntp_put",
+        "tags": [
+          "vlab_ntp"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Insufficient permissions"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "x-pegaprox-auth": "decorator",
+        "security": [
+          {
+            "apiToken": []
+          },
+          {
+            "sessionId": []
+          }
+        ],
+        "x-pegaprox-permissions": [
+          "admin.settings"
+        ]
+      }
+    },
+    "/api/vlab/ntp/servers": {
+      "get": {
+        "operationId": "vlab_ntp.dc_servers_get",
+        "tags": [
+          "vlab_ntp"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Bad request"
+          }
+        },
+        "summary": "For the bundled DC on the compose network (deploy/directory/entrypoint.sh). Not through the console's proxy: a request that came through it (X-Forwarded-For / X-Real-IP) gets a 404.",
+        "x-pegaprox-auth": "public"
+      }
+    },
     "/api/vlab/admin/clusters/{cluster_id}/netseg": {
       "get": {
         "operationId": "vlab_netseg.get_cluster_netseg_get",

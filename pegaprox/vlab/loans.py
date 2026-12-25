@@ -128,6 +128,10 @@ def _side_ticks():
         from pegaprox.api.vlab_next import shared_acl_tick     # shared pools: access taken back from who they no longer reach
         shared_acl_tick()
 
+    def time_sync():
+        from pegaprox.api.vlab_ntp import ntp_tick                # 시간 동기화: the NTP setting onto the desktops
+        ntp_tick()
+
     def file_sessions():
         from pegaprox.api.vlab import file_session_tick         # .rdp / .vv sessions closed once nobody is on the desktop
         file_session_tick()
@@ -140,7 +144,8 @@ def _side_ticks():
                          ('network isolation', True, pool_netiso),
                          ('network segments', True, pool_netseg),
                          ('shared pool access', True, shared_acl),
-                         ('file sessions', True, file_sessions)):
+                         ('file sessions', True, file_sessions),
+                         ('time sync', True, time_sync)):
         if not on:
             continue
         try:

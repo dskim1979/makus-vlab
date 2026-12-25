@@ -371,6 +371,8 @@ SYNC_TABLES = (
     'vlab_netiso', 'vlab_netiso_applied',
     # 네트워크 분리: the SDN zone per cluster, the segments, the desktops moved onto one (pegaprox/vlab/netseg.py)
     'vlab_netseg_zone', 'vlab_netseg', 'vlab_netseg_moved',
+    # 시간 동기화: what NTP value each desktop got (pegaprox/vlab/ntp.py)
+    'vlab_ntp_applied',
 )
 LOCAL_TABLES = (
     'sessions', 'audit_log', 'task_users', 'migration_history', 'metrics_history',
