@@ -376,7 +376,7 @@ def dc_state():
     if not at or time.time() - at > DC_STATE_STALE:
         out['state'] = 'stale'
     elif out['mode'] == 'fallback':
-        out['state'] = 'fallback'       # servers set, but chrony may not set the clock (cap_add SYS_TIME missing)
+        out['state'] = 'fallback'       # servers set, but chronyd could not follow them (no SYS_TIME, or a start error in the DC log)
     elif not out['servers']:
         out['state'] = 'host'           # serving the host's clock (the setting off, or not taken yet)
     else:
