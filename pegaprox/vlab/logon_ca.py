@@ -542,7 +542,7 @@ def issued(limit=100, username=None, desktop_id=None):
         args.append(desktop_id)
     if cond:
         q += ' WHERE ' + ' AND '.join(cond)
-    q += ' ORDER BY issued_at DESC LIMIT ?'
+    q += ' ORDER BY issued_at DESC, rowid DESC LIMIT ?'     # rowid: issued_at has one-second resolution
     args.append(int(limit))
     return [dict(r) for r in db().query(q, tuple(args)) or []]
 
