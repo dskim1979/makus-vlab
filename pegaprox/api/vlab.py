@@ -1746,7 +1746,8 @@ def backup_jobs(cluster_id):
 def pool_backup_job(pool_id):
     """A scheduled backup of the pool's desktops, made by the core route with this body.
     The body names the pool's VMIDs and carries the comment 'vlab-pool:<id> <name>';
-    other VMs, or a whole-node/all-guests job, are refused here."""
+    other VMs, or a whole-node/all-guests job, are refused here. The minute loop keeps its VMIDs
+    on the pool's desktops afterwards (backup_job_tick)."""
     from pegaprox.api import storage as core_storage
     pool, err = _pool_or_error(pool_id)
     if err:
@@ -1775,6 +1776,66 @@ def delete_pool_backup_job(cluster_id, job_id):
     if cluster_id not in cluster_managers or not _can_reach(cluster_id):
         return _bad('Cluster not found', 404)
     return core_storage.delete_backup_job(cluster_id, job_id)
+
+
+# A pool's backup job names VMIDs (Proxmox has no "these desktops" selection, and the desktops
+# are in no Proxmox pool), so the minute loop keeps that list on the pool's desktops: one added
+# later is backed up, a removed one is not. A pool with no desktops left has its job switched off
+# (marked in the comment) and on again when it has desktops.
+BACKUP_EMPTY_MARK = ' [no desktops]'
+
+
+def _job_vmids(job):
+    try:
+        return {int(x) for x in str(job.get('vmid') or '').split(',') if x.strip()}
+    except ValueError:
+        return None
+
+
+def backup_job_tick():
+    """The minute loop: every 'vlab-pool:<id>' job's VMID list follows its pool. Never raises."""
+    pools = {p['id']: p for p in store.list_pools()}
+    for cluster_id in sorted({p['cluster_id'] for p in pools.values()}):
+        mgr = cluster_managers.get(cluster_id)
+        if not mgr or not getattr(mgr, 'is_connected', False):
+            continue
+        base = f"https://{mgr.host}:{mgr.api_port}/api2/json/cluster/backup"
+        try:
+            r = mgr._api_get(base, timeout=15)
+            jobs = r.json().get('data') if r.status_code == 200 else None
+        except Exception as e:
+            logging.debug(f'[VLAB] backup jobs of {cluster_id}: {e}')
+            continue
+        for job in jobs if isinstance(jobs, list) else []:
+            m = re.match(r'^vlab-pool:(\S+)', str(job.get('comment') or ''))
+            pool = pools.get(m.group(1)) if m else None
+            if not pool or pool['cluster_id'] != cluster_id or job.get('all') or job.get('pool') or not job.get('id'):
+                continue
+            have = _job_vmids(job)
+            if have is None:
+                continue
+            want = {int(d['vmid']) for d in store.list_desktops(pool['id'])}
+            comment = str(job.get('comment') or '')
+            marked = comment.endswith(BACKUP_EMPTY_MARK)
+            if want:
+                body = {} if want == have else {'vmid': ','.join(str(v) for v in sorted(want))}
+                if marked:
+                    body.update(enabled=1, comment=comment[:-len(BACKUP_EMPTY_MARK)])
+            else:
+                body = {} if marked else {'enabled': 0, 'comment': comment + BACKUP_EMPTY_MARK}
+            if not body or not ha.confirm_step('pool backup job'):
+                continue
+            try:
+                w = mgr._api_put(f"{base}/{job['id']}", data=body, timeout=30)
+                if w.status_code != 200:
+                    raise RuntimeError(f'PVE {w.status_code}: {str(getattr(w, "text", ""))[:200]}')
+            except Exception as e:
+                logging.warning(f"[VLAB] backup job {job['id']} of pool '{pool['name']}' not updated: {str(e)[:200]}")
+                continue
+            log_audit('system', 'vlab.pool.backup_job',
+                      f"pool '{pool['name']}': backup job {job['id']} "
+                      + (f"now VMIDs {body['vmid']}" if 'vmid' in body else
+                         'switched off (no desktops)' if body.get('enabled') == 0 else 'switched on'), '')
 
 
 @bp.route('/api/vlab/admin/pbs', methods=['GET'])
@@ -1906,13 +1967,69 @@ def desktop_restore(desktop_id):
     if own is None:
         return jsonify({'error': "The backup's config could not be read, so nothing was restored - check the backup storage",
                         'code': 'BACKUP_UNREADABLE'}), 502
+    # The restore puts the backup's config in place, its hostpci slots too: the pool's GPU, a lent
+    # card or a vGPU / MIG profile given since would be lost, and a card the backup names may be
+    # another VM's now. The VM's hostpci slots as they are now go back once the restore is done,
+    # and it is started (if asked) only after that.
+    before = None
+    if desk['vm_type'] == 'qemu':
+        before = accel.hostpci_of(cluster_managers.get(desk['cluster_id']), node, desk['vmid'])
+        if before is None:
+            return jsonify({'error': "The desktop VM's config could not be read, so nothing was restored",
+                            'code': 'VM_CONFIG_UNREADABLE'}), 502
+        body = dict(data, start=False)
+        request._cached_json = (body, body)     # what the core route reads: we start it ourselves
     resp = core_vms.restore_vm_backup(desk['cluster_id'], node, desk['vm_type'], int(desk['vmid']))
     r = resp[0] if isinstance(resp, tuple) else resp
     if getattr(r, 'status_code', 200) == 200:
         store.set_base_snap(desk['id'], '')
         log_audit(_user(), 'vlab.desktop.restore', f"{desk['vm_type']}/{desk['vmid']} '{desk['name']}' from {volid}",
                   get_client_ip())
+        if before is not None:
+            upid = (_core_body(resp) or {}).get('task')
+            threading.Thread(target=_after_restore, args=(desk, node, upid, before, bool(data.get('start'))),
+                             daemon=True, name=f"vlab-restore-{desk['vmid']}").start()
     return resp
+
+
+RESTORE_WAIT = 6 * 3600     # seconds a restore may take before its hostpci slots are given up on
+
+
+def _after_restore(desk, node, upid, before, start):
+    """Once the restore task ends: the VM's hostpci slots back as they were before it (the
+    backup's own ones out), then the start that was asked for."""
+    vmid, name = int(desk['vmid']), desk['name']
+    mgr = cluster_managers.get(desk['cluster_id'])
+    st = _wait_task(mgr, node, upid, RESTORE_WAIT) if mgr and upid else None
+    if st is None:
+        logging.warning(f"[VLAB] restore of '{name}' ({vmid}): the task did not end in time - check its GPU / PCI devices")
+        return
+    raw = accel.vm_raw(mgr, node, vmid)
+    if raw is None:
+        logging.warning(f"[VLAB] restore of '{name}' ({vmid}): config not readable, its GPU / PCI devices not put back")
+        return
+    after = {k: v for k, v in raw.items() if re.fullmatch(r'hostpci\d+', k)}
+    body = {k: accel.fit_slot(v, raw) for k, v in before.items() if after.get(k) != accel.fit_slot(v, raw)}
+    gone = sorted(k for k in after if k not in before)
+    if gone:
+        body['delete'] = ','.join(gone)
+    if body:
+        try:
+            w = mgr.update_vm_config(node, vmid, 'qemu', body)
+        except Exception as e:
+            w = {'success': False, 'error': str(e)}
+        if not isinstance(w, dict) or not w.get('success'):
+            logging.warning(f"[VLAB] restore of '{name}' ({vmid}): GPU / PCI devices not put back: "
+                            f"{str((w or {}).get('error') if isinstance(w, dict) else w)[:200]}")
+            return              # not started with the backup's devices
+        log_audit('system', 'vlab.desktop.restore',
+                  f"qemu/{vmid} '{name}': hostpci put back as before the restore "
+                  f"({', '.join(sorted(before)) or 'none'}{'; removed ' + body['delete'] if gone else ''})", '')
+    if start and st.get('exitstatus') == 'OK':
+        try:
+            mgr.vm_action(node, vmid, 'qemu', 'start')
+        except Exception as e:
+            logging.warning(f"[VLAB] restore of '{name}' ({vmid}): start failed: {str(e)[:200]}")
 
 
 @bp.route('/api/vlab/admin/desktops/<desktop_id>/backups/<path:volid>', methods=['DELETE'])
