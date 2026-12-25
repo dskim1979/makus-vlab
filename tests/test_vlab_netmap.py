@@ -211,3 +211,14 @@ def test_a_rule_naming_a_deleted_pool_is_not_a_rules_differ(nm):
     assert x['live'] == 'match' and not _codes(m, 'critical')
     assert not any(r.get('peer') == 'pool_other' for r in x['rules'])             # not drawn as if it let anything in
     assert 'rule_pool_missing' in _codes(m, 'warning')
+
+
+def test_a_vm_firewall_without_policy_in_is_drop(nm):
+    """policy_in not set is DROP in Proxmox: such a VM is not 'firewall off'."""
+    admin, fw, pool = nm
+    _isolate(admin, pool)
+    for v in (400, 401):
+        fw.vms[v]['config']['net0'] += ',firewall=1'
+        fw.vm_fw[v] = {'enable': 1}
+    p = _map(admin)['pools'][0]
+    assert p['desktops']['fw_off'] == 0 and {v['policy_in'] for v in p['vms']} == {'DROP'}

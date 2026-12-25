@@ -114,7 +114,7 @@ def microseg_recommend():
         opts = _get(mgr, _fw_url(mgr, g['node'], g['type'], g['vmid'], '/options')) or {}
         cur = _get(mgr, _fw_url(mgr, g['node'], g['type'], g['vmid'], '/rules')) or []
         g['firewall'] = {
-            'enabled': str(opts.get('enable', 0)) == '1', 'policy_in': opts.get('policy_in', 'ACCEPT'),
+            'enabled': str(opts.get('enable', 0)) == '1', 'policy_in': opts.get('policy_in') or 'DROP',   # unset is DROP in Proxmox
             'managed_rules': sum(1 for x in cur if x.get('comment') == TAG),
             'other_rules': sum(1 for x in cur if x.get('comment') != TAG),
             'nics': _nic_firewall(mgr, g['node'], g['type'], g['vmid']),
