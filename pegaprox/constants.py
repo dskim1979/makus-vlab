@@ -8,8 +8,8 @@ import os
 from pathlib import Path
 
 # Version
-PEGAPROX_VERSION = "1.5.4"
-PEGAPROX_BUILD = "2026.12.25"
+PEGAPROX_VERSION = "1.5.5"
+PEGAPROX_BUILD = "2026.12.30"
 
 # File Paths & Directories
 # MK Sep 2026 (#826): both directories are resolvable from the environment.
