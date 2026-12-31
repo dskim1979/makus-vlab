@@ -829,13 +829,28 @@ class PegaProxDB:
                 enabled INTEGER DEFAULT 1,
                 last_run TEXT,
                 last_status TEXT,
+                last_output TEXT,
                 created_at TEXT,
-                updated_at TEXT
+                updated_at TEXT,
+                created_by TEXT,
+                deleted_at TEXT,
+                deleted_by TEXT
             )
         ''')
         cursor.execute('''
             CREATE INDEX IF NOT EXISTS idx_scripts_cluster ON custom_scripts(cluster_id)
         ''')
+        # NS Dec 2026: these columns used to be added only when the scripts list was
+        # first opened, so the nightly purge failed every night with "no such column:
+        # deleted_by" on a server where nobody had opened it yet. Add them at start-up.
+        try:
+            cursor.execute("PRAGMA table_info(custom_scripts)")
+            cols = {row['name'] for row in cursor.fetchall()}
+            for _col in ('last_output', 'created_by', 'deleted_at', 'deleted_by'):
+                if _col not in cols:
+                    cursor.execute(f"ALTER TABLE custom_scripts ADD COLUMN {_col} TEXT")
+        except Exception as _migr_e:
+            logging.warning(f"custom_scripts migration skipped: {_migr_e}")
         
         # NS: Additional tables for full JSON migration - Jan 2026
         # MK: finally got around to migrating all the random json files to sqlite
