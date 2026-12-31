@@ -148,8 +148,11 @@ def _bad(msg, code=400):
 
 
 # who is signed in on a desktop, from its guest agent (get-users); kept a few seconds so the portal's
-# 10-second refresh of a user's desktops costs one agent call per running desktop at most
+# 10-second refresh of a user's desktops costs one agent call per running desktop at most. "Cannot tell"
+# (an agent that does not answer costs its whole timeout) is kept longer: one dead agent held every
+# cold list of the client and the portal for 3 s
 _SIGNED_IN_TTL = 8
+_SIGNED_IN_UNKNOWN_TTL = 60
 _signed_in_cache = {}
 
 
@@ -161,7 +164,7 @@ def _signed_in(desk, vm):
     key = (desk['cluster_id'], int(desk['vmid']))
     hit = _signed_in_cache.get(key)
     now = time.monotonic()
-    if hit and now - hit[0] < _SIGNED_IN_TTL:
+    if hit and now - hit[0] < (_SIGNED_IN_TTL if hit[1] is not None else _SIGNED_IN_UNKNOWN_TTL):
         return hit[1]
     users = None
     mgr = cluster_managers.get(desk['cluster_id'])
@@ -178,6 +181,18 @@ def _signed_in(desk, vm):
             logging.debug(f"[VLAB] signed-in users of {desk['vmid']}: {e}")
     _signed_in_cache[key] = (now, users)
     return users
+
+
+def _signed_in_all(rows, live):
+    """{desktop id: _signed_in} for the rows, the agents asked side by side: one after the other, every
+    agent that does not answer added its whole timeout to the list."""
+    def one(d):
+        return _signed_in(d, (live.get(d['cluster_id']) or {}).get(int(d['vmid'])))
+    if len(rows) < 2:
+        return {d['id']: one(d) for d in rows}
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(8, len(rows)), thread_name_prefix='vlab-signed-in') as pool:
+        return dict(zip([d['id'] for d in rows], pool.map(ha.carry(one), rows)))   # the caller's HA token, as _side_by_side
 
 
 def _vm_states(cluster_id):
@@ -474,6 +489,7 @@ def my_desktops():
     live = {}
     for cid in {d['cluster_id'] for d in rows}:
         live[cid] = _vm_states(cid)
+    who = _signed_in_all(rows, live)
     last = store.last_connected(_user())
     from pegaprox.api.vlab_next import storage_paths
     from pegaprox.vlab import nas
@@ -486,7 +502,7 @@ def my_desktops():
         v = _desktop_view(d, vms)
         v['work'] = work.get(d['id'])
         # 로그인됨: who is on it right now (the card shows this instead of a dark console picture)
-        v['signed_in'] = _signed_in(d, vms.get(int(d['vmid'])))
+        v['signed_in'] = who.get(d['id'])
         v['pool_type'] = d.get('pool_type', '')
         v['last_connected'] = last.get(d['id'])
         pol = pool_policy.effective(_settings_of(d), d.get('pool_type'))
