@@ -187,7 +187,11 @@ def _signed_in_all(rows, live):
     """{desktop id: _signed_in} for the rows, the agents asked side by side: one after the other, every
     agent that does not answer added its whole timeout to the list."""
     def one(d):
-        return _signed_in(d, (live.get(d['cluster_id']) or {}).get(int(d['vmid'])))
+        try:
+            return _signed_in(d, (live.get(d['cluster_id']) or {}).get(int(d['vmid'])))
+        except Exception as e:      # one desktop's lookup never takes the list down
+            logging.debug(f"[VLAB] signed-in users of {d.get('vmid')}: {e}")
+            return None
     if len(rows) < 2:
         return {d['id']: one(d) for d in rows}
     from concurrent.futures import ThreadPoolExecutor

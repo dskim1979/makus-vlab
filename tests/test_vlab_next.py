@@ -1362,9 +1362,15 @@ def test_a_desktop_whose_agent_stops_answering_still_gets_its_rdp_file_at_once(e
     assert r.status_code == 200 and 'full address:s:10.0.0.33' in r.get_json()['rdp'] and ran
     agent.update(os=None, ips=[])                                  # the agent stops answering
     ran.clear()
+    key = next(iter(nxt._guest_seen_last))
+    assert nxt._guest_seen_last[key]['ip'][0] == '10.0.0.33'
     r = alice.post(f"/api/vlab/desktops/{d['id']}/connect", json={'protocol': 'rdp'})
     assert r.status_code == 200, r.get_json()
     assert 'full address:s:10.0.0.33' in r.get_json()['rdp'] and not ran   # nothing waited for the agent
+    stale = {k: (v[0], v[1] - nxt.GUEST_SEEN_KEEP - 1) for k, v in nxt._guest_seen_last[key].items()}
+    nxt._guest_seen_last[key] = stale                              # what it gave is too old now
+    r = alice.post(f"/api/vlab/desktops/{d['id']}/connect", json={'protocol': 'rdp'})
+    assert r.status_code == 409 and r.get_json()['code'] == 'NO_IP'
     nxt._guest_seen_last.clear()                                   # nothing known of it: no address, as before
     r = alice.post(f"/api/vlab/desktops/{d['id']}/connect", json={'protocol': 'rdp'})
     assert r.status_code == 409 and r.get_json()['code'] == 'NO_IP'

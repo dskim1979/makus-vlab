@@ -2466,24 +2466,27 @@ def _side_by_side(steps):
 
 GUEST_SEEN_KEEP = 600            # the last address / OS the agent gave, for a connect while it does not answer
 GUEST_OS_TIMEOUT = 4             # get-osinfo on the connect path (the manager's own timeout is 10 s)
-_guest_seen_last = {}            # desktop id -> (vmid, ip, os, when)
+_guest_seen_last = {}            # (cluster id, desktop id, vmid) -> {'ip': (value, when), 'os': (value, when)}
+_guest_seen_lock = threading.Lock()
 
 
 def _guest_seen(desk, mgr, node, vmid):
     """(ip, os, agent answered now) of a desktop for the connect: address and OS asked side by side, and
-    what the agent does not give now, as it gave it in the last GUEST_SEEN_KEEP seconds."""
+    what the agent does not give now, as it gave it in the last GUEST_SEEN_KEEP seconds (each kept with
+    its own time, so a fresh one never keeps an old one alive)."""
     got = _side_by_side({'ip': lambda: _guest_ipv4(mgr, node, vmid),
                          'os': lambda: _guest_os(mgr, node, vmid, GUEST_OS_TIMEOUT)})
-    ip, os_kind = got.get('ip'), got.get('os')
-    had = _guest_seen_last.get(desk['id'])
-    if had and (had[0] != int(vmid) or time.time() - had[3] > GUEST_SEEN_KEEP):
-        had = None
-    if ip or os_kind:
-        _guest_seen_last[desk['id']] = (int(vmid), ip or (had[1] if had else None),
-                                        os_kind or (had[2] if had else None), time.time())
-        # "answered" is get-osinfo's: the steps after it are agent commands, an address alone says less
-        return ip or (had[1] if had else None), os_kind or (had[2] if had else None), bool(os_kind)
-    return (had[1], had[2], False) if had else (None, None, False)
+    key, now = (desk.get('cluster_id'), desk['id'], int(vmid)), time.time()
+    with _guest_seen_lock:
+        had = _guest_seen_last.setdefault(key, {})
+        out = {}
+        for k in ('ip', 'os'):
+            if got.get(k):
+                had[k] = (got[k], now)
+            v = had.get(k)
+            out[k] = v[0] if v and now - v[1] <= GUEST_SEEN_KEEP else None
+    # either answer means the agent is there: the steps after this are agent commands
+    return out['ip'], out['os'], bool(got.get('ip') or got.get('os'))
 
 
 def desktop_rdp_answer(desk, mgr, node, vmid, username, protocol, pool):
