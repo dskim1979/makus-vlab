@@ -1376,9 +1376,9 @@ def test_a_desktop_whose_agent_stops_answering_still_gets_its_rdp_file_at_once(e
     assert r.status_code == 409 and r.get_json()['code'] == 'NO_IP'
 
 
-def test_a_desktop_whose_agent_does_not_answer_is_asked_once_a_minute(monkeypatch):
+def test_a_desktop_whose_agent_does_not_answer_is_asked_now_and_then(monkeypatch):
     """The list of a user's desktops waited the agent's whole timeout for such a desktop at every
-    refresh, and one desktop after the other: now side by side, and "cannot tell" is kept a minute."""
+    refresh, and one desktop after the other: now side by side, and "cannot tell" is kept five minutes."""
     import pegaprox.api.vlab as core
     calls = []
 
@@ -1397,11 +1397,11 @@ def test_a_desktop_whose_agent_does_not_answer_is_asked_once_a_minute(monkeypatc
     who = core._signed_in_all(rows, live)
     assert who['d300'][0]['user'] == 'alice' and who['d301'] is None and len(calls) == 2
     t = core._signed_in_cache[('c1', 301)][0]
-    monkeypatch.setattr(core.time, 'monotonic', lambda: t + 30)
+    monkeypatch.setattr(core.time, 'monotonic', lambda: t + 60)
     core._signed_in_all(rows, live)
     assert len([c for c in calls if '/qemu/301/' in c]) == 1                                                  # still kept
     assert len([c for c in calls if '/qemu/300/' in c]) == 2                                                  # 8 s for an answer
-    monkeypatch.setattr(core.time, 'monotonic', lambda: t + 61)
+    monkeypatch.setattr(core.time, 'monotonic', lambda: t + core._SIGNED_IN_UNKNOWN_TTL + 1)
     core._signed_in_all(rows, live)
     assert len([c for c in calls if '/qemu/301/' in c]) == 2
 

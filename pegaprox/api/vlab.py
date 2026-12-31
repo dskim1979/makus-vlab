@@ -152,7 +152,8 @@ def _bad(msg, code=400):
 # (an agent that does not answer costs its whole timeout) is kept longer: one dead agent held every
 # cold list of the client and the portal for 3 s
 _SIGNED_IN_TTL = 8
-_SIGNED_IN_UNKNOWN_TTL = 60
+_SIGNED_IN_UNKNOWN_TTL = 300
+_SIGNED_IN_TIMEOUT = 1.5     # an agent that answers does so in ~0.02 s; Proxmox takes 3 s to say one is not running
 _signed_in_cache = {}
 
 
@@ -172,7 +173,7 @@ def _signed_in(desk, vm):
         node = vm.get('node') or desk['node']
         try:
             resp = mgr._api_get(f"https://{mgr.host}:{mgr.api_port}/api2/json/nodes/{node}/qemu/{int(desk['vmid'])}/agent/get-users",
-                                timeout=3)
+                                timeout=_SIGNED_IN_TIMEOUT)
             if getattr(resp, 'status_code', 0) == 200:
                 got = (resp.json().get('data') or {}).get('result') or []
                 users = [{'user': u.get('user'), 'domain': u.get('domain'), 'login_time': u.get('login-time')}
