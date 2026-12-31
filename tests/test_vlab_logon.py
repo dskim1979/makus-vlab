@@ -638,6 +638,29 @@ def test_a_certificate_armed_a_moment_ago_is_used_again(sso, monkeypatch):
         assert prepares() == before + 1 and len(logon_ca.issued(desktop_id=desk['id'])) == 2
 
 
+def test_the_connect_right_after_the_pick_does_not_ask_the_vm_again(sso):
+    """The client arms when the desktop is picked and connects right behind: that arm is used as it is
+    (the VM's status took 1-2 s of every connect). Once a connect took it, the VM is asked again - a
+    logon may have used it since."""
+    _sso_on(sso)
+    g, desk = sso['g'], sso['desk']
+    from pegaprox.vlab import store
+    pool = store.get_pool(desk['pool_id'])
+    with sso['api'].app.test_request_context('/'):
+        assert vlab_logon.arm(desk, sso['mgr'], 'pve1', 'alice')[0]
+        orig = g._answer
+        g._answer = lambda cmd, stdin: ({'exitcode': 0, 'out-data': "version=1.3.4\ncp=registered\nlsa_ppl=off\nstate=armed\n"}
+                                        if cmd[-1] == 'status' else orig(cmd, stdin))
+        statuses = lambda: sum(1 for d in g.execs() if d['command'][-1] == 'status')
+        before = statuses()
+        assert vlab_logon.arm_for_connect(desk, sso['mgr'], 'pve1', 'alice', pool) is True
+        assert statuses() == before                                   # used without a guest round trip
+        assert vlab_logon.arm_for_connect(desk, sso['mgr'], 'pve1', 'alice', pool) is True
+        assert statuses() == before + 1                               # taken once: the VM is asked
+    row = logon_ca.issued(1, desktop_id=desk['id'])[0]
+    assert row['serial'] in vlab_logon._handed
+
+
 def test_picking_the_desktop_again_keeps_the_sign_in_armed_a_moment_ago(sso):
     """The client arms on every pick: picking the same desktop again while its sign-in is still armed
     answers at once - a new arm would replace it, and a connect right behind would wait and sign again."""
