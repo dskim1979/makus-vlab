@@ -1338,6 +1338,74 @@ def test_a_desktop_whose_rdp_answers_is_not_waited_for(env, monkeypatch):
     assert len(ran) == 1 and d['id'] in nxt._rdp_tuned and d['id'] not in nxt._rdp_tuning
 
 
+def test_a_desktop_whose_agent_stops_answering_still_gets_its_rdp_file_at_once(env, monkeypatch):
+    """A desktop whose guest agent does not answer held the connect past the client's 30 s: every
+    desktop step waited out the agent. Now the address and OS it gave a moment ago are used and the
+    steps that need the agent are left out; the desktop's own sign-in screen is the fallback."""
+    import pegaprox.api.vlab as core
+    import pegaprox.api.vlab_next as nxt
+    import pegaprox.utils.rbac as rbac
+    _, mgr, _, alice, _, _ = env
+    monkeypatch.setattr(core, '_acl_set', lambda *a: True)
+    monkeypatch.setattr(rbac, 'user_can_access_vm', lambda *a, **k: True)
+    pool = store.create_pool('에이전트', 'dedicated', CID)
+    d = store.add_desktop(store.get_pool(pool['id']), 'pve1', 300, 'office-11')
+    store.set_assignment(d['id'], 'alice')
+    ran = []
+    monkeypatch.setattr(nxt, '_agent_run', lambda m, n, v, cmd, **k: ran.append(cmd[-1]) or (0, 'changed=0', '', ''))
+    monkeypatch.setattr(nxt, 'rdp_listening', lambda ip, port=3389, timeout=1.5: True)
+    agent = {'os': 'windows', 'ips': ['10.0.0.33']}
+    monkeypatch.setattr(nxt, '_guest_os', lambda *a: agent['os'])
+    mgr._fetch_qemu_ips.side_effect = lambda *a: agent['ips']
+    nxt._guest_seen_last.clear()
+    r = alice.post(f"/api/vlab/desktops/{d['id']}/connect", json={'protocol': 'rdp'})
+    assert r.status_code == 200 and 'full address:s:10.0.0.33' in r.get_json()['rdp'] and ran
+    agent.update(os=None, ips=[])                                  # the agent stops answering
+    ran.clear()
+    key = next(iter(nxt._guest_seen_last))
+    assert nxt._guest_seen_last[key]['ip'][0] == '10.0.0.33'
+    r = alice.post(f"/api/vlab/desktops/{d['id']}/connect", json={'protocol': 'rdp'})
+    assert r.status_code == 200, r.get_json()
+    assert 'full address:s:10.0.0.33' in r.get_json()['rdp'] and not ran   # nothing waited for the agent
+    stale = {k: (v[0], v[1] - nxt.GUEST_SEEN_KEEP - 1) for k, v in nxt._guest_seen_last[key].items()}
+    nxt._guest_seen_last[key] = stale                              # what it gave is too old now
+    r = alice.post(f"/api/vlab/desktops/{d['id']}/connect", json={'protocol': 'rdp'})
+    assert r.status_code == 409 and r.get_json()['code'] == 'NO_IP'
+    nxt._guest_seen_last.clear()                                   # nothing known of it: no address, as before
+    r = alice.post(f"/api/vlab/desktops/{d['id']}/connect", json={'protocol': 'rdp'})
+    assert r.status_code == 409 and r.get_json()['code'] == 'NO_IP'
+
+
+def test_a_desktop_whose_agent_does_not_answer_is_asked_now_and_then(monkeypatch):
+    """The list of a user's desktops waited the agent's whole timeout for such a desktop at every
+    refresh, and one desktop after the other: now side by side, and "cannot tell" is kept five minutes."""
+    import pegaprox.api.vlab as core
+    calls = []
+
+    class Mgr:
+        host, api_port = 'pve', 8006
+
+        def _api_get(self, url, timeout=None):
+            calls.append(url)
+            if '/qemu/301/' in url:
+                raise TimeoutError('agent')
+            return type('R', (), {'status_code': 200, 'json': lambda self: {'data': {'result': [{'user': 'alice'}]}}})()
+    monkeypatch.setitem(core.cluster_managers, 'c1', Mgr())
+    core._signed_in_cache.clear()
+    rows = [{'id': f'd{v}', 'cluster_id': 'c1', 'vmid': v, 'node': 'pve1', 'vm_type': 'qemu'} for v in (300, 301)]
+    live = {'c1': {300: {'status': 'running', 'node': 'pve1'}, 301: {'status': 'running', 'node': 'pve1'}}}
+    who = core._signed_in_all(rows, live)
+    assert who['d300'][0]['user'] == 'alice' and who['d301'] is None and len(calls) == 2
+    t = core._signed_in_cache[('c1', 301)][0]
+    monkeypatch.setattr(core.time, 'monotonic', lambda: t + 60)
+    core._signed_in_all(rows, live)
+    assert len([c for c in calls if '/qemu/301/' in c]) == 1                                                  # still kept
+    assert len([c for c in calls if '/qemu/300/' in c]) == 2                                                  # 8 s for an answer
+    monkeypatch.setattr(core.time, 'monotonic', lambda: t + core._SIGNED_IN_UNKNOWN_TTL + 1)
+    core._signed_in_all(rows, live)
+    assert len([c for c in calls if '/qemu/301/' in c]) == 2
+
+
 def test_the_connect_steps_side_by_side_keep_the_request(api):
     """Arming the sign-in reads the portal session and the client address from the request: the
     steps run side by side must still see it (without, no certificate was issued and nothing said so)."""

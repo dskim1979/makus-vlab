@@ -333,6 +333,39 @@ def sso_on(pool):
 
 
 REUSE_MARGIN = 90           # seconds an armed certificate must still have to be used again
+ARM_FRESH = 60              # an arm this recent that no connect took yet is used without asking the VM
+_handed = {}                # serial -> when a connect took it: the VM may have used it since, so it is asked again
+
+
+def _hand(serial):
+    now = time.time()
+    for k in [k for k, t in list(_handed.items()) if now - t > 3600]:   # long past its minutes
+        _handed.pop(k, None)
+    _handed[serial] = now
+
+
+def _fresh_unhanded(desk, username):
+    """The serial of this desktop's newest certificate when it is this user's, armed under ARM_FRESH
+    seconds ago (the client arms when the desktop is picked, the connect follows) and no connect took it
+    yet - nothing can have used it, so the VM is not asked (a guest round trip, 1-2 s of every connect)."""
+    import datetime as _dt
+    try:
+        rows = logon_ca.issued(1, desktop_id=desk['id'])
+    except Exception:
+        return None
+    if not rows:
+        return None
+    r = rows[0]
+    if (r['username'] != username or r['state'] != 'armed' or int(r['vmid'] or 0) != int(desk['vmid'])
+            or r['serial'] in _handed):
+        return None
+    try:
+        now = _dt.datetime.now(_dt.timezone.utc)
+        age = (now - _dt.datetime.fromisoformat(r['issued_at'])).total_seconds()
+        left = (_dt.datetime.fromisoformat(r['not_after']) - now).total_seconds()
+    except (TypeError, ValueError):
+        return None
+    return r['serial'] if 0 <= age < ARM_FRESH and left >= REUSE_MARGIN else None
 
 
 def _still_armed(desk, mgr, node, username):
@@ -367,12 +400,24 @@ def arm_for_connect(desk, mgr, node, username, pool):
         return None
     # an arm already on its way for this desktop (the client's, ahead) finishes first, then is used
     with _arm_lock(desk['id']):
+        fresh = _fresh_unhanded(desk, username)
+        if fresh:
+            _hand(fresh)
+            return True             # armed a moment ago by the client's pick, not taken by a connect yet
         if _still_armed(desk, mgr, node, username):
+            try:
+                rows = logon_ca.issued(1, desktop_id=desk['id'])
+            except Exception:
+                rows = []
+            if rows:
+                _hand(rows[0]['serial'])
             return True             # armed a moment ago (the client asks when the desktop is picked)
         try:
             ok, code, info = _arm(desk, mgr, node, username, _portal_session(), get_client_ip())
         except Exception as e:      # never in the way of the connect
             ok, code, info = False, 'ERROR', str(e)[:200]
+        if ok and isinstance(info, dict) and info.get('serial'):
+            _hand(info['serial'])
     if not ok:
         logging.info(f"[VLAB] desktop sign-in on {desk.get('name')} for {username} not armed: {code} {str(info)[:200]}")
         if code not in ('NOT_DIRECTORY_ACCOUNT', 'NOT_JOINED', 'ADMIN_REFUSED', 'NO_DIRECTORY'):

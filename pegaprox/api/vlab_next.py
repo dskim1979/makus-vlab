@@ -2464,13 +2464,38 @@ def _side_by_side(steps):
         return out
 
 
+GUEST_SEEN_KEEP = 600            # the last address / OS the agent gave, for a connect while it does not answer
+GUEST_OS_TIMEOUT = 4             # get-osinfo on the connect path (the manager's own timeout is 10 s)
+_guest_seen_last = {}            # (cluster id, desktop id, vmid) -> {'ip': (value, when), 'os': (value, when)}
+_guest_seen_lock = threading.Lock()
+
+
+def _guest_seen(desk, mgr, node, vmid):
+    """(ip, os, agent answered now) of a desktop for the connect: address and OS asked side by side, and
+    what the agent does not give now, as it gave it in the last GUEST_SEEN_KEEP seconds (each kept with
+    its own time, so a fresh one never keeps an old one alive)."""
+    got = _side_by_side({'ip': lambda: _guest_ipv4(mgr, node, vmid),
+                         'os': lambda: _guest_os(mgr, node, vmid, GUEST_OS_TIMEOUT)})
+    key, now = (desk.get('cluster_id'), desk['id'], int(vmid)), time.time()
+    with _guest_seen_lock:
+        had = _guest_seen_last.setdefault(key, {})
+        out = {}
+        for k in ('ip', 'os'):
+            if got.get(k):
+                had[k] = (got[k], now)
+            v = had.get(k)
+            out[k] = v[0] if v and now - v[1] <= GUEST_SEEN_KEEP else None
+    # either answer means the agent is there: the steps after this are agent commands
+    return out['ip'], out['os'], bool(got.get('ip') or got.get('os'))
+
+
 def desktop_rdp_answer(desk, mgr, node, vmid, username, protocol, pool):
     """The connect route's answer for rdp: an .rdp file (through 보안 게이트웨이 when its RDP switch is on).
     Returns (answer, None) or (None, error response). Windows: made ready on the way (rdp_tune);
     Linux: only when something listens on 3389, else NO_RDP - the client then opens SPICE / VNC."""
     if desk['vm_type'] != 'qemu':
         return None, _bad('RDP needs a virtual machine (QEMU) with its guest agent')
-    ip = _guest_ipv4(mgr, node, vmid)
+    ip, os_kind, agent_up = _guest_seen(desk, mgr, node, vmid)
     if not ip:
         return None, (jsonify({'error': 'The desktop has no address yet - is its guest agent running?', 'code': 'NO_IP'}), 409)
     port = 3389
@@ -2478,9 +2503,8 @@ def desktop_rdp_answer(desk, mgr, node, vmid, username, protocol, pool):
     # 장치 연결 허용 대상: this user takes the devices route though the pool's own route is another one
     if pol['rdp_route'] != 'devices' and pol.get('device_route_for') and granted(None, username, grants=pol['device_route_for']):
         pol = dict(pol, rdp_route='devices')
-    os_kind = _guest_os(mgr, node, vmid)
     if os_kind == 'windows':
-        if pol['rdp_tune']:
+        if pol['rdp_tune'] and agent_up:
             rdp_prepare(desk, mgr, node, ip=ip)
     elif os_kind == 'linux' and not rdp_listening(ip, port):
         return None, (jsonify({'error': 'This Linux desktop has no RDP server (xrdp) - open it with SPICE or VNC',
@@ -2490,7 +2514,11 @@ def desktop_rdp_answer(desk, mgr, node, vmid, username, protocol, pool):
     rdp_cert = None
     # a desktop joined to the bundled directory: the sign-in is the directory's (MOAVI\alice)
     username = directory.desktop_login(desk['id'], username)
-    if protocol == 'rdp' and os_kind == 'windows':
+    if protocol == 'rdp' and os_kind == 'windows' and not agent_up:
+        # the agent did not answer now: every step below runs through it and would wait out its timeout
+        # (the connect never answered). The .rdp goes out as it is; the desktop's sign-in screen is the fallback
+        logging.info(f"[VLAB] {desk.get('name')}: guest agent did not answer - RDP connect without the desktop steps")
+    elif protocol == 'rdp' and os_kind == 'windows':
         # 데스크톱 자동 로그인 (pool desktop_sso): the RDP session signs this user in with a certificate
         # of a few minutes, no password (pegaprox/api/vlab_logon.py). Through Warpgate as it is; on the
         # devices route (RD Gateway) the desktop takes RDP without NLA and the .rdp asks for nothing
@@ -4901,10 +4929,10 @@ def _scratch_dir(pool, username):
     return f"{cfg['linux_path']}/{folders['scratch']}" if folders else ''
 
 
-def _guest_os(mgr, node, vmid):
+def _guest_os(mgr, node, vmid, timeout=None):
     """'windows' or 'linux' from the agent's get-osinfo, None when the agent does not answer."""
     try:
-        resp = mgr._api_get(_agent(mgr, node, vmid, 'get-osinfo'))
+        resp = mgr._api_get(_agent(mgr, node, vmid, 'get-osinfo'), **({'timeout': timeout} if timeout else {}))
         if getattr(resp, 'status_code', 0) != 200:
             return None
         info = ((resp.json() or {}).get('data') or {}).get('result') or {}
